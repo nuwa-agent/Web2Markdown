@@ -5,6 +5,20 @@ import PackageDescription
 
 let package = Package(
     name: "Web2Markdown",
+    platforms: [
+        .macOS(.v13),
+        .iOS(.v16),
+    ],
+    products: [
+        .library(
+            name: "Web2Markdown",
+            targets: ["Web2Markdown"]
+        ),
+        .executable(
+            name: "web2md",
+            targets: ["web2md"]
+        ),
+    ],
     dependencies: [
         .package(url: "https://github.com/apple/swift-argument-parser.git", from: "1.7.1"),
         .package(url: "https://github.com/apple/swift-markdown", from: "0.8.0"),
@@ -12,8 +26,6 @@ let package = Package(
 
     ],
     targets: [
-        // Targets are the basic building blocks of a package, defining a module or a test suite.
-        // Targets can depend on other targets in this package and products from dependencies.
         .target(
             name: "Web2Markdown",
             dependencies: [
