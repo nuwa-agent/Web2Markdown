@@ -34,61 +34,126 @@ public struct Web2Markdown {
     /// - Returns: ConversionResult包含Markdown、标题、资源信息等
     public func convert(url: URL, options: ConversionOptions? = nil) async throws -> ConversionResult {
         var warnings: [String] = []
+        var debugLog = ""
 
         // 使用提供的配置或基于URL创建默认配置
         let opts = options ?? ConversionOptions(baseURL: url)
+        let useDebug = opts.debug
+
+        // 【调试】记录开始时间
+        let startTime = Date()
+        if useDebug { debugLog += "🔍 Web2Markdown 调试模式\n"; debugLog += "══════════════════════════════\n" }
 
         // 第一步：下载HTML页面内容
+        if useDebug { debugLog += "📥 [1/8] 下载 HTML 页面...\n" }
+        let downloadStart = Date()
         let (html, finalURL, _) = try await HTMLDownloader.download(url: url)
+        if useDebug {
+            let htmlKB = Double(html.utf8.count) / 1024.0
+            debugLog += "   原始URL: \(url.absoluteString)\n"
+            debugLog += "   最终URL: \(finalURL.absoluteString)\n"
+            debugLog += "   HTML大小: \(String(format: "%.1f", htmlKB)) KB\n"
+            debugLog += "   下载耗时: \(String(format: "%.2f", Date().timeIntervalSince(downloadStart)))s\n"
+        }
 
         // 第二步：清洗HTML（移除脚本、广告、导航等）
+        if useDebug { debugLog += "🧹 [2/8] 清洗 HTML（去脚本/样式/广告/导航）...\n" }
+        let cleanStart = Date()
         let cleanedDoc: HTMLDocument
         do {
-            // 网页标题在清洗前提取（清洗可能误删title标签）
             cleanedDoc = try HTMLCleaner.clean(html: html)
         } catch {
             throw ConversionError.parseError("HTML清洗失败: \(error.localizedDescription)")
         }
+        if useDebug {
+            let cleanedHTML = try cleanedDoc.html()
+            let cleanedKB = Double(cleanedHTML.utf8.count) / 1024.0
+            debugLog += "   清洗后HTML大小: \(String(format: "%.1f", cleanedKB)) KB\n"
+            debugLog += "   压缩率: \(String(format: "%.1f", (1.0 - cleanedKB / max(Double(html.utf8.count) / 1024.0, 0.001)) * 100))%\n"
+            debugLog += "   清洗耗时: \(String(format: "%.2f", Date().timeIntervalSince(cleanStart)))s\n"
+        }
 
         // 第三步：提取页面标题
         let title = extractTitle(from: cleanedDoc) ?? finalURL.absoluteString
+        if useDebug { debugLog += "📝 [3/8] 提取标题: \(title)\n" }
 
         // 第四步：定位正文容器并转换为Markdown
+        if useDebug { debugLog += "🔄 [4/8] DOM 遍历转换为 Markdown...\n" }
+        let convertStart = Date()
         let contentRoot = try HTMLCleaner.findContentRoot(in: cleanedDoc)
         let rawMarkdown = try HTMLParser.convert(element: contentRoot, options: opts)
+        if useDebug {
+            let rawKB = Double(rawMarkdown.utf8.count) / 1024.0
+            let lineCount = rawMarkdown.components(separatedBy: "\n").count
+            debugLog += "   正文容器标签: <\(try contentRoot.tagNameNormal())>\n"
+            debugLog += "   原始Markdown大小: \(String(format: "%.1f", rawKB)) KB, \(lineCount) 行\n"
+            debugLog += "   转换耗时: \(String(format: "%.2f", Date().timeIntervalSince(convertStart)))s\n"
+        }
 
         // 第五步：使用swift-markdown的AST验证和规范化Markdown
-        let normalizedMarkdown = try normalizeMarkdown(rawMarkdown)
+        if useDebug { debugLog += "✅ [5/8] swift-markdown AST 验证...\n" }
+        let astStart = Date()
+        let normalizedMarkdown = try normalizeMarkdown(rawMarkdown, debug: useDebug, debugLog: &debugLog)
+        if useDebug {
+            let normKB = Double(normalizedMarkdown.utf8.count) / 1024.0
+            let lineCount = normalizedMarkdown.components(separatedBy: "\n").count
+            debugLog += "   规范化后大小: \(String(format: "%.1f", normKB)) KB, \(lineCount) 行\n"
+            debugLog += "   AST耗时: \(String(format: "%.2f", Date().timeIntervalSince(astStart)))s\n"
+        }
 
         // 第六步：提取异步内容URL
         var asyncResources: [AsyncResource] = []
+        if useDebug { debugLog += "🔌 [6/8] JXKit 执行 JS 提取异步 URL...\n" }
+        let asyncStart = Date()
         if opts.includeAsyncContent {
             do {
                 asyncResources = try AsyncContentExtractor.extractAsyncResources(from: cleanedDoc, pageURL: finalURL)
             } catch {
-                // 异步内容提取失败不影响主体转换结果
                 warnings.append("异步内容提取失败: \(error.localizedDescription)")
+                if useDebug { debugLog += "   ⚠️ 提取失败: \(error.localizedDescription)\n" }
             }
+        }
+        if useDebug {
+            let textCount = asyncResources.filter { $0.kind == .possibleText || $0.kind == .unknown }.count
+            let mediaCount = asyncResources.filter { $0.kind == .media }.count
+            debugLog += "   提取到 \(asyncResources.count) 个异步资源 (文本候选: \(textCount), 媒体: \(mediaCount))\n"
+            debugLog += "   异步提取耗时: \(String(format: "%.2f", Date().timeIntervalSince(asyncStart)))s\n"
         }
 
         // 第七步：下载异步文本内容并转换为Markdown，拼接到末尾
         var allMarkdown = normalizedMarkdown
+        if useDebug { debugLog += "📥 [7/8] 下载异步文本内容并转换...\n" }
+        let asyncDownloadStart = Date()
         let asyncMarkdown = try await downloadAndConvertAsyncContent(
             resources: asyncResources,
             options: opts,
-            warnings: &warnings
+            warnings: &warnings,
+            debug: useDebug,
+            debugLog: &debugLog
         )
         if !asyncMarkdown.isEmpty {
             allMarkdown += "\n\n" + asyncMarkdown
         }
+        if useDebug {
+            debugLog += "   异步下载耗时: \(String(format: "%.2f", Date().timeIntervalSince(asyncDownloadStart)))s\n"
+        }
 
         // 第八步：构建完整文档元数据头部
+        if useDebug { debugLog += "📄 [8/8] 构建最终 Markdown 文档...\n" }
         let fullMarkdown = buildDocument(
             title: title,
             sourceURL: finalURL,
             markdown: allMarkdown,
             asyncResources: asyncResources
         )
+        if useDebug {
+            let totalKB = Double(fullMarkdown.utf8.count) / 1024.0
+            let lineCount = fullMarkdown.components(separatedBy: "\n").count
+            let totalTime = Date().timeIntervalSince(startTime)
+            debugLog += "   最终文档大小: \(String(format: "%.1f", totalKB)) KB, \(lineCount) 行\n"
+            debugLog += "══════════════════════════════\n"
+            debugLog += "⏱️  总耗时: \(String(format: "%.2f", totalTime))s\n"
+        }
 
         return ConversionResult(
             markdown: fullMarkdown,
@@ -96,7 +161,8 @@ public struct Web2Markdown {
             sourceURL: url,
             finalURL: finalURL,
             asyncResources: asyncResources,
-            warnings: warnings
+            warnings: warnings,
+            debugInfo: debugLog
         )
     }
 
@@ -122,14 +188,17 @@ public struct Web2Markdown {
 
     // MARK: - Markdown规范化（使用swift-markdown处理AST）
 
-    /// 使用swift-markdown的Document解析并重新格式化Markdown，
-    /// 确保输出格式规范、AST结构正确
-    private func normalizeMarkdown(_ raw: String) throws -> String {
+    /// 使用swift-markdown的Document解析原始Markdown并格式化为规范输出
+    private func normalizeMarkdown(_ raw: String, debug: Bool, debugLog: inout String) throws -> String {
         // 使用swift-markdown的Document解析原始Markdown为AST
         let document = Markdown.Document(parsing: raw)
-        // 将AST格式化为规范Markdown输出
-        // Document的format方法输出标准格式Markdown
-        return document.format()
+        // 使用format()输出规范Markdown——会在块元素间自动插入空行
+        let formatted = document.format()
+        if debug && formatted.isEmpty && !raw.isEmpty {
+            debugLog += "   ⚠️  AST格式化返回空结果（可能解析失败），回退到原始输出\n"
+            return raw
+        }
+        return formatted.isEmpty ? raw : formatted
     }
 
     // MARK: - 异步内容下载与转换
@@ -139,53 +208,59 @@ public struct Web2Markdown {
     private func downloadAndConvertAsyncContent(
         resources: [AsyncResource],
         options: ConversionOptions,
-        warnings: inout [String]
+        warnings: inout [String],
+        debug: Bool,
+        debugLog: inout String
     ) async throws -> String {
         var result = ""
+        var downloadCount = 0
+        var skipCount = 0
+        var errorCount = 0
 
         for resource in resources {
             // 跳过已知的非文本资源
             guard resource.kind != .media else {
+                skipCount += 1
                 if let link = URLFilter.markdownLinkIfNonText(resource.url) {
-                    // 非文本资源转为Markdown链接
                     result += link + "\n\n"
                 }
                 continue
             }
 
             do {
-                // 下载文本内容
                 let content = try await HTMLDownloader.downloadAsyncContent(url: resource.url)
 
-                // 根据Content-Type判断如何转换
                 if content.trimmingCharacters(in: CharacterSet.whitespacesAndNewlines).hasPrefix("<") {
-                    // 内容以<开头，视为HTML，清洗后转换为Markdown
                     let doc = try HTMLCleaner.clean(html: content)
                     let contentRoot = try HTMLCleaner.findContentRoot(in: doc)
                     let md = try HTMLParser.convert(element: contentRoot, options: options)
                     if !md.trimmingCharacters(in: CharacterSet.whitespacesAndNewlines).isEmpty {
-                        // 每条异步内容前加分隔线和来源说明
                         result += "\n\n---\n"
                         result += "> 异步内容来源: \(resource.url.absoluteString)\n\n"
                         result += md
+                        downloadCount += 1
                     }
                 } else {
-                    // 纯文本/JSON内容，直接作为代码块追加
                     if !content.trimmingCharacters(in: CharacterSet.whitespacesAndNewlines).isEmpty {
                         result += "\n\n---\n"
                         result += "> 异步内容来源: \(resource.url.absoluteString)\n\n"
                         result += "```\n\(content)\n```"
+                        downloadCount += 1
                     }
                 }
             } catch DownloadError.nonTextContent {
-                // 预期内的非文本错误，转为链接
+                skipCount += 1
                 if let link = URLFilter.markdownLinkIfNonText(resource.url) {
                     result += "\n\n" + link
                 }
             } catch {
-                // 其他下载错误记录警告但不打断流程
+                errorCount += 1
                 warnings.append("异步资源下载失败 \(resource.url.absoluteString): \(error.localizedDescription)")
             }
+        }
+
+        if debug {
+            debugLog += "   下载成功: \(downloadCount), 跳过(非文本): \(skipCount), 失败: \(errorCount)\n"
         }
 
         return result.trimmingCharacters(in: CharacterSet.whitespacesAndNewlines)
@@ -201,12 +276,10 @@ public struct Web2Markdown {
         asyncResources: [AsyncResource]
     ) -> String {
         var doc = ""
-        // 一级标题：页面标题
         doc += "# \(title)\n\n"
-        // 来源URL元数据
         doc += "> 原文地址: \(sourceURL.absoluteString)\n"
         if !asyncResources.isEmpty {
-            let textCount = asyncResources.filter { $0.kind == .possibleText }.count
+            let textCount = asyncResources.filter { $0.kind == .possibleText || $0.kind == .unknown }.count
             if textCount > 0 {
                 doc += "> 包含 \(textCount) 条异步加载的文本内容\n"
             }

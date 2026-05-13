@@ -66,7 +66,17 @@ enum HTMLParser {
             return "`\(try element.text())`"
         case "del", "s", "strike":
             return "~~\(try convertInlineText(element, options: options))~~"
-        // 其他未知块级元素——用内联文本兜底处理
+        case "sup":
+            return "<sup>\(try convertInlineText(element, options: options))</sup>"
+        case "sub":
+            return "<sub>\(try convertInlineText(element, options: options))</sub>"
+        // 块级容器——递归处理子元素，子元素间用空行分隔
+        case "div", "section", "article", "main", "aside", "figure", "details", "summary", "fieldset":
+            return try convert(element: element, options: options)
+        // 内联容器——只提取文本，不改变块结构
+        case "span", "label", "small", "mark", "time", "abbr", "cite", "dfn", "kbd", "samp", "var", "q", "u", "ins", "bdi", "bdo", "wbr":
+            return try convertInlineText(element, options: options)
+        // 完全未知元素——保守处理为内联文本
         default:
             return try convertInlineText(element, options: options)
         }

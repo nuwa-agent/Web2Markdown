@@ -11,6 +11,7 @@ import Web2Markdown
 /// web2md https://example.com
 /// web2md https://example.com --output result.md
 /// web2md https://example.com --no-images --no-async
+/// web2md https://example.com --debug
 /// ```
 @main
 struct Web2MD: AsyncParsableCommand {
@@ -30,6 +31,7 @@ struct Web2MD: AsyncParsableCommand {
           web2md https://example.com
           web2md https://example.com --output result.md
           web2md https://example.com --no-images --timeout 30
+          web2md https://example.com --debug
         """
     )
 
@@ -55,6 +57,10 @@ struct Web2MD: AsyncParsableCommand {
     @Flag(name: .long, help: "不过滤广告和导航元素")
     var noFilter = false
 
+    /// 是否启用调试模式（输出转换过程详细信息到stderr）
+    @Flag(name: .long, help: "启用调试模式（输出转换过程详细信息到stderr）")
+    var debug = false
+
     /// 异步内容请求超时时间
     @Option(name: .shortAndLong, help: "异步内容请求超时（秒）")
     var timeout: Double = 10.0
@@ -77,12 +83,20 @@ struct Web2MD: AsyncParsableCommand {
             keepImages: !noImages,
             filterAds: !noFilter,
             includeAsyncContent: !noAsync,
-            asyncContentTimeout: timeout
+            asyncContentTimeout: timeout,
+            debug: debug
         )
 
         let converter = Web2Markdown()
 
         let finalResult = try await converter.convert(url: targetURL, options: options)
+
+        // 调试信息输出到stderr（不污染stdout的Markdown内容）
+        if debug {
+            let debugData = finalResult.debugInfo.data(using: .utf8) ?? Data()
+            FileHandle.standardError.write(debugData)
+            FileHandle.standardError.write("\n".data(using: .utf8) ?? Data())
+        }
 
         // 输出Markdown内容
         let outputText = finalResult.markdown

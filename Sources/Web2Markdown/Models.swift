@@ -35,6 +35,8 @@ public struct ConversionOptions {
     public let includeAsyncContent: Bool
     /// 异步内容请求超时（秒）
     public let asyncContentTimeout: TimeInterval
+    /// 是否启用调试模式——输出转换过程详细信息
+    public let debug: Bool
 
     /// 默认配置初始化
     public init(
@@ -42,13 +44,15 @@ public struct ConversionOptions {
         keepImages: Bool = true,
         filterAds: Bool = true,
         includeAsyncContent: Bool = true,
-        asyncContentTimeout: TimeInterval = 10.0
+        asyncContentTimeout: TimeInterval = 10.0,
+        debug: Bool = false
     ) {
         self.baseURL = baseURL
         self.keepImages = keepImages
         self.filterAds = filterAds
         self.includeAsyncContent = includeAsyncContent
         self.asyncContentTimeout = asyncContentTimeout
+        self.debug = debug
     }
 }
 
@@ -68,6 +72,8 @@ public struct ConversionResult {
     public let asyncResources: [AsyncResource]
     /// 转换过程中遇到的问题（信息性，不影响结果）
     public let warnings: [String]
+    /// 调试信息（仅当ConversionOptions.debug=true时填充）
+    public let debugInfo: String
 }
 
 // MARK: - 下载错误
