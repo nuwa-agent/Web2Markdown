@@ -70,6 +70,10 @@ enum HTMLCleaner {
             try doc.select(selector).remove()
         }
 
+        // 第3.75步：展平 Docusaurus OpenAPI schema 块 → fenced 文本块
+        // 这些深层嵌套的 <details>/<li>/<div> 转换为 Markdown 后会丢失层级
+        flattenOpenAPISchemas(in: doc)
+
         // 第四步：移除空元素——没有文本内容的div/span/p等
         try removeEmptyElements(doc)
 
@@ -93,6 +97,103 @@ enum HTMLCleaner {
             range: NSRange(html.startIndex..., in: html),
             withTemplate: #"<pre>$1</pre>"#
         )
+    }
+
+    /// 展开 Docusaurus OpenAPI schema 嵌套结构为 fenced 文本块
+    /// 提取每个 <li class="openapi-schema__list-item"> 字段的文本并换行拼接
+    private static func flattenOpenAPISchemas(in doc: Document) {
+        do {
+            let containers = try doc.select(".openapi-tabs__schema-container, .openapi-tabs__response-container")
+            for container in containers {
+                var lines: [String] = []
+                try collectSchemaLines(from: container, indent: 0, into: &lines)
+                let trimmed = lines.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !trimmed.isEmpty else { continue }
+                let escaped = trimmed
+                    .replacingOccurrences(of: "&", with: "&amp;")
+                    .replacingOccurrences(of: "<", with: "&lt;")
+                    .replacingOccurrences(of: ">", with: "&gt;")
+                let raw = "<pre>\(escaped)</pre>"
+                if let newBlock = try? SwiftSoup.parseBodyFragment(raw).select("pre").first() {
+                    try container.replaceWith(newBlock)
+                }
+            }
+        } catch {}
+    }
+
+    /// 将 OpenAPI schema 子树逐行收集到 lines 数组中
+    private static func collectSchemaLines(from element: Element, indent: Int, into lines: inout [String]) throws {
+        let pad = String(repeating: "  ", count: indent)
+
+        // details summary 作为标题
+        if element.tagNameNormal() == "details" {
+            if let summary = try element.select("summary").first() {
+                let t = try summary.text().trimmingCharacters(in: .whitespacesAndNewlines)
+                if !t.isEmpty { lines.append("\(pad)\(t)") }
+            }
+        }
+
+        // oneOf tabs 提取标签名
+        if element.hasClass("openapi-tabs__schema-list-container") {
+            let labels = try element.select(".openapi-schema__label, .openapi-tabs__schema-label").map {
+                try $0.text().trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+            if !labels.isEmpty {
+                lines.append("\(pad)oneOf [\(labels.joined(separator: " | "))]")
+            }
+        }
+
+        for child in element.children() {
+            let el = child
+            let tag = el.tagNameNormal()
+            if el.hasAttr("hidden") { continue }
+
+            let cls = try el.className()
+
+            // 核心：schema 列表项 → 一行
+            if cls.contains("openapi-schema__list-item") {
+                let name = try el.select(".openapi-schema__property").first()?.text().trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                let type = try el.select(".openapi-schema__name").first()?.text().trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                let req = try el.select(".openapi-schema__required").first()?.text().trimmingCharacters(in: .whitespacesAndNewlines)
+                let nul = try el.select(".openapi-schema__nullable").first()?.text().trimmingCharacters(in: .whitespacesAndNewlines)
+                let dep = !(try el.select(".openapi-schema__deprecated").isEmpty())
+
+                var tags = [String]()
+                if let r = req { tags.append(r) }
+                if let n = nul { tags.append(n) }
+                if dep { tags.append("deprecated") }
+                let tagsStr = tags.isEmpty ? "" : ", \(tags.joined(separator: "; "))"
+
+                var line = "\(pad)\(name)"
+                if !type.isEmpty { line += ": \(type)\(tagsStr)" }
+                lines.append(line)
+
+                // 描述 / 可能值
+                for p in try el.select("p") {
+                    let t = try p.text().trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !t.isEmpty { lines.append("\(pad)  \(t)") }
+                }
+
+                // 内嵌 details / schema 容器（缩进递归）
+                for nested in try el.select("details.openapi-markdown__details, .openapi-tabs__schema-container") {
+                    try collectSchemaLines(from: nested, indent: indent + 1, into: &lines)
+                }
+                continue
+            }
+
+            // Array [ / ]
+            let text = try el.text().trimmingCharacters(in: .whitespacesAndNewlines)
+            if text == "Array [" || text == "]" {
+                lines.append("\(pad)\(text)")
+                continue
+            }
+
+            // 递归进入容器元素
+            if tag == "div" || tag == "ul" || tag == "li" || tag == "details" || tag == "span" || tag == "strong" || tag == "p" {
+                try collectSchemaLines(from: el, indent: indent, into: &lines)
+                continue
+            }
+        }
     }
 
     /// 递归移除没有实质内容的空元素（保留自闭合标签如img/br/hr）
