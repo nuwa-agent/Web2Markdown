@@ -1,3 +1,4 @@
+import Foundation
 import SwiftSoup
 
 // MARK: - HTML清洗器：移除无意义元素，提取正文内容
@@ -40,8 +41,12 @@ enum HTMLCleaner {
     /// - Parameter html: 原始HTML字符串
     /// - Returns: 清洗后的SwiftSoup Document，只包含正文内容
     static func clean(html: String) throws -> Document {
+        // 前置步骤：在 SwiftSoup 解析前预处理 Rouge 代码块
+        // SwiftSoup 会折叠 <pre> 内的换行符，因此在解析前用正则展开
+        let preprocessed = preprocessRougeBlocks(html)
+        
         // 使用SwiftSoup解析HTML字符串
-        let doc = try SwiftSoup.parse(html)
+        let doc = try SwiftSoup.parse(preprocessed)
 
         // 第一步：移除无用标签（script/style/video等）
         for tag in removeTags {
@@ -65,23 +70,6 @@ enum HTMLCleaner {
             try doc.select(selector).remove()
         }
 
-        // 将 Rouge 语法高亮的 <div class="highlighter-rouge"><div class="highlight"><code><table>...
-        // 这样的深层嵌套展开为简单的 <pre> 块，让HTMLParser直接识别为代码块
-        // 结构：.highlighter-rouge > .highlight > code > table.rouge-table > tbody > tr > td.rouge-code > pre
-        let rougeDivs = try doc.select(".highlighter-rouge")
-        for rougeDiv in rougeDivs {
-            guard let codePre = try rougeDiv.select(".rouge-code pre").first() else { continue }
-            // 提取代码文本（去掉<span>语法高亮标签但保留结构）
-            let codeText = codePre.textNodes()
-                .map { $0.text() }
-                .joined()
-            let cleanCode = codePre.ownText().isEmpty ? (try codePre.text()) : codeText
-            // 创建简单 <pre> 替换整个 Rouge 块
-            let raw = "<pre>\(SwiftSoup.Entities.escape(cleanCode))</pre>"
-            let newPre = try SwiftSoup.parseBodyFragment(raw).select("pre").first()!
-            try rougeDiv.replaceWith(newPre)
-        }
-
         // 第四步：移除空元素——没有文本内容的div/span/p等
         try removeEmptyElements(doc)
 
@@ -89,6 +77,23 @@ enum HTMLCleaner {
     }
 
     // MARK: - 辅助方法
+
+    /// 在 SwiftSoup 解析前预处理 Rouge 代码块：unwrap table → 简单 <pre>
+    /// SwiftSoup 会折叠 <pre> 内的换行符，导致丧失代码行的换行。在预处理阶段
+    /// 用正则将整个 Rouge 嵌套结构替换为单独的 <pre> 块
+    private static func preprocessRougeBlocks(_ html: String) -> String {
+        // 匹配 .highlighter-rouge 包裹的完整代码块，提取 .rouge-code 中的 pre 内容
+        guard let regex = try? NSRegularExpression(
+            pattern: #"<div class="highlighter-rouge">[\s\S]*?<td class="rouge-code">[\s\S]*?<pre>([\s\S]*?)</pre>[\s\S]*?</div>\s*</div>\s*</div>"#,
+            options: []
+        ) else { return html }
+
+        return regex.stringByReplacingMatches(
+            in: html,
+            range: NSRange(html.startIndex..., in: html),
+            withTemplate: #"<pre>$1</pre>"#
+        )
+    }
 
     /// 递归移除没有实质内容的空元素（保留自闭合标签如img/br/hr）
     private static func removeEmptyElements(_ doc: Document) throws {

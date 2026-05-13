@@ -234,21 +234,44 @@ enum HTMLParser {
 
     /// 转换pre/code -> Markdown受防护代码块（```）
     private static func convertPreformatted(_ element: Element, options: ConversionOptions) throws -> String {
-        // 尝试获取code标签中的语言信息
         var language = ""
         let codeText: String
         if let codeElement = try element.select("code").first() {
-            // 从class属性提取语言（如 class="language-swift" -> swift）
             let className = try codeElement.className()
             if className.hasPrefix("language-") {
                 let lang = String(className.dropFirst("language-".count))
                 if !lang.isEmpty { language = lang }
             }
-            codeText = try codeElement.text()
+            // Prism/Docusaurus 等用 <br> 分隔行；普通 <pre><code> 没有 <br>
+            // 前者需递归提取保留换行，后者 .text() 即可
+            let hasBr = !(try codeElement.select("br").isEmpty())
+            codeText = hasBr ? extractCodeText(from: codeElement) : (try codeElement.text())
         } else {
-            codeText = try element.text()
+            let hasBr = !(try element.select("br").isEmpty())
+            codeText = hasBr ? extractCodeText(from: element) : (try element.text())
         }
         return "```\(language)\n\(codeText)\n```"
+    }
+
+    /// 从代码块元素递归提取文本，<br> 转为换行符
+    private static func extractCodeText(from element: Element) -> String {
+        var result = ""
+        for node in element.getChildNodes() {
+            if let textNode = node as? TextNode {
+                result += textNode.text()
+            } else if let child = node as? Element {
+                let tag = child.tagNameNormal()
+                if tag == "br" {
+                    result += "\n"
+                } else if tag == "span" || tag == "div" {
+                    result += extractCodeText(from: child)
+                } else {
+                    // 其他标签提取文本内容
+                    result += extractCodeText(from: child)
+                }
+            }
+        }
+        return result
     }
 
     // MARK: - URL解析辅助
