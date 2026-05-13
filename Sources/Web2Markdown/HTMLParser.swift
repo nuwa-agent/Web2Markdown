@@ -71,7 +71,7 @@ enum HTMLParser {
         case "sub":
             return "<sub>\(try convertInlineText(element, options: options))</sub>"
         // 块级容器——递归处理子元素，子元素间用空行分隔
-        case "div", "section", "article", "main", "aside", "figure", "details", "summary", "fieldset":
+        case "div", "section", "article", "main", "aside", "figure", "details", "summary", "fieldset", "turbo-frame":
             return try convert(element: element, options: options)
         // 内联容器——只提取文本，不改变块结构
         case "span", "label", "small", "mark", "time", "abbr", "cite", "dfn", "kbd", "samp", "var", "q", "u", "ins", "bdi", "bdo", "wbr":

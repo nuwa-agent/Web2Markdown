@@ -232,10 +232,11 @@ public struct Web2Markdown {
                 let isMarkdown = isMarkdownContent(url: resource.url, content: content)
 
                 if content.trimmingCharacters(in: CharacterSet.whitespacesAndNewlines).hasPrefix("<") {
-                    // HTML内容：清洗后转Markdown
+                    // HTML内容：清洗后转Markdown，再用swift-markdown AST格式化保证块结构
                     let doc = try HTMLCleaner.clean(html: content)
                     let contentRoot = try HTMLCleaner.findContentRoot(in: doc)
-                    let md = try HTMLParser.convert(element: contentRoot, options: options)
+                    let rawMD = try HTMLParser.convert(element: contentRoot, options: options)
+                    let md = try normalizeMarkdown(rawMD, debug: debug, debugLog: &debugLog)
                     if !md.trimmingCharacters(in: CharacterSet.whitespacesAndNewlines).isEmpty {
                         result += "\n\n---\n"
                         result += "> 异步内容来源: \(resource.url.absoluteString)\n\n"
@@ -243,11 +244,12 @@ public struct Web2Markdown {
                         downloadCount += 1
                     }
                 } else if isMarkdown {
-                    // Markdown文件——直接追加，不使用代码块包裹
+                    // Markdown文件——用swift-markdown AST格式化后再追加，保证块间有空行
                     if !content.trimmingCharacters(in: CharacterSet.whitespacesAndNewlines).isEmpty {
+                        let formatted = try normalizeMarkdown(content, debug: debug, debugLog: &debugLog)
                         result += "\n\n---\n"
                         result += "> 异步内容来源: \(resource.url.absoluteString)\n\n"
-                        result += content
+                        result += formatted
                         downloadCount += 1
                     }
                 } else {

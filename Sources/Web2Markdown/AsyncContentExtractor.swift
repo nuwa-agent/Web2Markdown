@@ -220,6 +220,75 @@ enum AsyncContentExtractor {
         return false
     }
 
+    /// 验证从内联JS中提取的URL是否为可能的异步数据端点
+    /// 内联JS通常包含JSON-LD、配置等元数据URL，需要更严格过滤
+    private static func isValidInlineExtractedURL(_ urlStr: String, pageURL: URL) -> Bool {
+        // 基本URL有效性检查
+        guard isValidURL(urlStr) else { return false }
+
+        // 相对路径——强烈信号，保留（如 /api/data, /behrang/.../readme）
+        if urlStr.hasPrefix("/") {
+            // 排除Cloudflare挑战脚本等基础设施路径
+            if urlStr.contains("/cdn-cgi/") || urlStr.contains("/challenge-platform/") { return false }
+            return true
+        }
+
+        // 绝对URL——只保留同域且有数据特征的URL
+        guard urlStr.hasPrefix("http://") || urlStr.hasPrefix("https://") else { return false }
+        guard let url = URL(string: urlStr) else { return false }
+
+        // 排除页面自身URL
+        if url.absoluteString == pageURL.absoluteString { return false }
+
+        // 排除JSON-LD / Schema.org 上下文和元数据站点
+        let metadataHosts = ["schema.org", "swift.org", "apple.com", "ogp.me"]
+        if let host = url.host {
+            for mh in metadataHosts {
+                if host == mh || host.hasSuffix("." + mh) { return false }
+            }
+        }
+
+        // 同域绝对URL：必须像数据端点（含文件名扩展名或API路径特征）
+        let pageHost = pageURL.host ?? ""
+        let urlHost = url.host ?? ""
+        if urlHost == pageHost {
+            let path = url.path.lowercased()
+            // 必须有文件扩展名或类似数据端点的路径模式
+            let dataExtensions = [".html", ".json", ".xml", ".md", ".txt", ".csv", ".yaml", ".yml", ".rss", ".atom"]
+            for ext in dataExtensions {
+                if path.hasSuffix(ext) || path.contains(ext + "?") { return true }
+            }
+            if path.contains("/readme") || path.contains("/api/") || path.contains("/data/") { return true }
+            // 没有数据特征的同域URL（如 /behrang/YamlSwift 这种导航页面）不提取
+            return false
+        }
+
+        // 跨域URL：只保留明显的API/数据端点
+        let path = url.path.lowercased()
+        if path.contains("/api/") || path.contains("/data/") { return true }
+        // 跨域的非API URL（如 github.com/xx/xx 地址）极可能是引用链接而非异步内容
+        return false
+    }
+
+    // MARK: - URL解析辅助
+
+    /// 将URL字符串解析为绝对URL（相对路径基于pageURL解析）
+    /// - Parameters:
+    ///   - urlStr: URL字符串（可能是相对路径或绝对URL）
+    ///   - pageURL: 页面URL作为基准
+    /// - Returns: 绝对URL，保证有host和scheme；解析失败返回nil
+    static func resolveToAbsoluteURL(_ urlStr: String, pageURL: URL) -> URL? {
+        // 已经是绝对URL（有host有scheme）直接返回
+        if let url = URL(string: urlStr), url.scheme != nil, url.host != nil, !url.host!.isEmpty {
+            return url
+        }
+        // 相对路径——基于pageURL解析，取absoluteURL确保有完整scheme+host
+        guard let resolved = URL(string: urlStr, relativeTo: pageURL) else { return nil }
+        let absoluteURL = resolved.absoluteURL
+        guard absoluteURL.host != nil, !absoluteURL.host!.isEmpty else { return nil }
+        return absoluteURL
+    }
+
     // MARK: - 从HTML元素属性中提取URL
 
     /// 从HTML元素的data-*属性中提取可能的异步内容URL
@@ -285,7 +354,7 @@ enum AsyncContentExtractor {
             for urlStr in urls {
                 // 只保留看起来像异步数据端点的URL（非库文档/官网URL）
                 if isValidAsyncContentURL(urlStr) {
-                    if let url = URL(string: urlStr) ?? URL(string: urlStr, relativeTo: pageURL) {
+                    if let url = resolveToAbsoluteURL(urlStr, pageURL: pageURL) {
                         let kind: AsyncResource.ResourceKind = URLFilter.isTextURL(url) ? .possibleText : .media
                         resources.append(AsyncResource(url: url, source: "external_js_regex", kind: kind))
                     }
@@ -347,9 +416,9 @@ enum AsyncContentExtractor {
             // 使用正则从JS代码中提取硬编码的URL
             let inlineURLs = extractURLsFromInlineJS(jsCode)
             for urlStr in inlineURLs {
-                // 只保留有效URL且非已知噪声URL
-                if isValidURL(urlStr) && isValidAsyncContentURL(urlStr) {
-                    if let url = URL(string: urlStr) ?? URL(string: urlStr, relativeTo: pageURL) {
+                // 内联JS中提取的URL，只保留看起来像数据端点的（排除JSON-LD等元数据引用）
+                if isValidInlineExtractedURL(urlStr, pageURL: pageURL) {
+                    if let url = resolveToAbsoluteURL(urlStr, pageURL: pageURL) {
                         if !resources.contains(where: { $0.url.absoluteString == url.absoluteString }) {
                             resources.append(AsyncResource(url: url, source: "inline_js_regex", kind: .unknown))
                         }
@@ -367,7 +436,7 @@ enum AsyncContentExtractor {
         // 提取HTML data-* 属性中的URL
         let attrURLs = try extractURLsFromDataAttributes(from: doc)
         for urlStr in attrURLs {
-            if let url = URL(string: urlStr) ?? URL(string: urlStr, relativeTo: pageURL) {
+            if let url = resolveToAbsoluteURL(urlStr, pageURL: pageURL) {
                 if !resources.contains(where: { $0.url.absoluteString == url.absoluteString }) {
                     let kind: AsyncResource.ResourceKind = URLFilter.isTextURL(url) ? .possibleText : .media
                     resources.append(AsyncResource(url: url, source: "data_attr", kind: kind))
@@ -378,7 +447,7 @@ enum AsyncContentExtractor {
         // 提取turbo-frame及README链接中的URL
         let asyncURLs = try extractURLsFromAsyncElements(from: doc)
         for urlStr in asyncURLs {
-            if let url = URL(string: urlStr) ?? URL(string: urlStr, relativeTo: pageURL) {
+            if let url = resolveToAbsoluteURL(urlStr, pageURL: pageURL) {
                 if !resources.contains(where: { $0.url.absoluteString == url.absoluteString }) {
                     let kind: AsyncResource.ResourceKind = URLFilter.isTextURL(url) ? .possibleText : .media
                     resources.append(AsyncResource(url: url, source: "html_element", kind: kind))
@@ -396,7 +465,7 @@ enum AsyncContentExtractor {
         if let data = collectedJSON.data(using: .utf8),
            let capturedURLs = try? JSONDecoder().decode([String].self, from: data) {
             for urlStr in capturedURLs {
-                if let url = URL(string: urlStr) ?? URL(string: urlStr, relativeTo: pageURL) {
+                if let url = resolveToAbsoluteURL(urlStr, pageURL: pageURL) {
                     if !resources.contains(where: { $0.url.absoluteString == url.absoluteString }) {
                         let kind: AsyncResource.ResourceKind = URLFilter.isTextURL(url) ? .possibleText : .media
                         resources.append(AsyncResource(url: url, source: "jxkit_hook", kind: kind))
@@ -456,7 +525,7 @@ enum AsyncContentExtractor {
         if let data = collectedJSON.data(using: .utf8),
            let capturedURLs = try? JSONDecoder().decode([String].self, from: data) {
             for urlStr in capturedURLs {
-                if let url = URL(string: urlStr) ?? URL(string: urlStr, relativeTo: pageURL) {
+                if let url = resolveToAbsoluteURL(urlStr, pageURL: pageURL) {
                     if !resources.contains(where: { $0.url.absoluteString == url.absoluteString }) {
                         let kind: AsyncResource.ResourceKind = URLFilter.isTextURL(url) ? .possibleText : .media
                         resources.append(AsyncResource(url: url, source: "jxkit_hook_external", kind: kind))
