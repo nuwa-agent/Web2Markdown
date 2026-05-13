@@ -105,9 +105,10 @@ enum HTMLCleaner {
         if let roleMain = try doc.select("[role='main']").first() {
             return roleMain
         }
-        guard let body = doc.body() else {
-            throw ConversionError.parseError("HTML文档缺少body标签")
+        // 有body则用body，没有则用Document自身（SwiftSoup的Document也是Element）
+        if let body = doc.body() {
+            return body
         }
-        return body
+        return doc
     }
 }

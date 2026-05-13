@@ -125,12 +125,40 @@ public struct Web2Markdown {
             debugLog += "   AST耗时: \(String(format: "%.2f", Date().timeIntervalSince(astStart)))s\n"
         }
 
+        // 第五步半：正文为空时回退到 alternate Markdown 链接
+        // Apple Developer等纯CSR页面在head中提供 <link rel=alternate type=text/markdown>
+        let trimmedPrimary = normalizedMarkdown.trimmingCharacters(in: .whitespacesAndNewlines)
+        let isContentEmpty = trimmedPrimary.isEmpty || trimmedPrimary == title || trimmedPrimary.count < 50
+        var primaryMarkdown = normalizedMarkdown
+        var remainingResources = asyncResources
+        if isContentEmpty && !asyncResources.isEmpty {
+            if useDebug { debugLog += "⚠️  [5.5] 正文为空，尝试回退到 alternate Markdown 链接...\n" }
+            do {
+                let (fallbackMD, fallbackRemaining) = try await fetchAlternateMarkdown(
+                    resources: asyncResources,
+                    options: opts,
+                    debug: useDebug,
+                    debugLog: &debugLog
+                )
+                if let md = fallbackMD {
+                    primaryMarkdown = md
+                    remainingResources = fallbackRemaining
+                    if useDebug {
+                        let kb = Double(md.utf8.count) / 1024.0
+                        debugLog += "   ✅ 回退成功，Markdown 大小: \(String(format: "%.1f", kb)) KB\n"
+                    }
+                }
+            } catch {
+                if useDebug { debugLog += "   ⚠️  回退失败: \(error.localizedDescription)\n" }
+            }
+        }
+
         // 第七步：下载异步文本内容并转换为Markdown，拼接到末尾
-        var allMarkdown = normalizedMarkdown
+        var allMarkdown = primaryMarkdown
         if useDebug { debugLog += "📥 [7/8] 下载异步文本内容并转换...\n" }
         let asyncDownloadStart = Date()
         let asyncMarkdown = try await downloadAndConvertAsyncContent(
-            resources: asyncResources,
+            resources: remainingResources,
             options: opts,
             warnings: &warnings,
             debug: useDebug,
@@ -201,7 +229,60 @@ public struct Web2Markdown {
         return formatted.isEmpty ? raw : formatted
     }
 
+    /// 去除字符串中的HTML注释（<!-- ... -->）
+    private func stripHTMLComments(_ text: String) -> String {
+        guard let regex = try? NSRegularExpression(
+            pattern: #"<!--[\s\S]*?-->"#,
+            options: []
+        ) else { return text }
+        return regex.stringByReplacingMatches(
+            in: text,
+            range: NSRange(text.startIndex..., in: text),
+            withTemplate: ""
+        )
+    }
+
     // MARK: - 异步内容下载与转换
+
+    /// 正文HTML为空时，尝试从asyncResources中查找alternate Markdown链接作为主内容
+    /// - Returns: (Markdown正文, 剩余的异步资源列表)
+    private func fetchAlternateMarkdown(
+        resources: [AsyncResource],
+        options: ConversionOptions,
+        debug: Bool,
+        debugLog: inout String
+    ) async throws -> (String?, [AsyncResource]) {
+        var remaining = resources
+        // 遍历资源，找到第一个Markdown备用链接
+        for (index, resource) in resources.enumerated() {
+            let urlStr = resource.url.absoluteString.lowercased()
+            guard urlStr.hasSuffix(".md") || urlStr.hasSuffix(".markdown") || urlStr.contains(".md?") else { continue }
+
+            do {
+                let content = try await HTMLDownloader.downloadAsyncContent(url: resource.url)
+                // 去除HTML注释块（Apple Developer的alternate Markdown包含JSON元数据注释）
+                let cleaned = stripHTMLComments(content)
+                let trimmed = cleaned.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !trimmed.isEmpty else { continue }
+
+                // 用swift-markdown AST规范化
+                let formatted = try normalizeMarkdown(trimmed, debug: debug, debugLog: &debugLog)
+                guard !formatted.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { continue }
+
+                // 移除已使用的资源
+                remaining.remove(at: index)
+                if debug {
+                    debugLog += "   📄 使用 alternate Markdown: \(resource.url.absoluteString)\n"
+                }
+                return (formatted, remaining)
+            } catch {
+                if debug {
+                    debugLog += "   ⚠️  alternate Markdown 下载失败: \(resource.url.absoluteString)\n"
+                }
+            }
+        }
+        return (nil, remaining)
+    }
 
     /// 下载异步资源中的文本内容并转换为Markdown
     /// .md / .markdown 文件直接作为Markdown追加，不包裹在代码块中

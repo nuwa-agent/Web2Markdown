@@ -313,7 +313,7 @@ enum AsyncContentExtractor {
         return Array(urls)
     }
 
-    /// 从turbo-frame等HTML元素中提取异步加载的URL
+    /// 从turbo-frame及alternate link等HTML元素中提取异步加载的URL
     static func extractURLsFromAsyncElements(from doc: Document) throws -> [String] {
         var urls: Set<String> = []
         // turbo-frame 的 src 属性指向异步加载的HTML片段
@@ -331,6 +331,13 @@ enum AsyncContentExtractor {
                     urls.insert(value)
                 }
             }
+        }
+        // 提取 <link rel="alternate" type="text/markdown"> ——
+        // Apple Developer等纯CSR页面在head中提供Markdown版本的内容
+        let alternateLinks = try doc.select("link[rel='alternate'][type='text/markdown']")
+        for link in alternateLinks {
+            let href = try link.attr("href")
+            if !href.isEmpty { urls.insert(href) }
         }
         return Array(urls)
     }

@@ -165,6 +165,30 @@ final class HTMLCleanerTests: XCTestCase {
         XCTAssertEqual(try root.tagNameNormal(), "article")
     }
 
+    func testFindContentRootWithoutBody() throws {
+        // 某些页面的HTML片段没有body标签（如Apple Developer文档，或GTM返回的template片段）
+        let html = """
+        <html>
+        <head><title>Test</title></head>
+        <main><p>Content without body</p></main>
+        </html>
+        """
+        let doc = try HTMLCleaner.clean(html: html)
+        // 不应抛出错误，应降级返回文档自身
+        let root = try HTMLCleaner.findContentRoot(in: doc)
+        // 应找到main标签
+        XCTAssertEqual(try root.tagNameNormal(), "main")
+    }
+
+    func testFindContentRootFallbackToDocument() throws {
+        // 完全没有html/body结构的HTML片段——SwiftSoup会自动创建body
+        let html = "<p>Just content</p><h2>Title</h2>"
+        let doc = try HTMLCleaner.clean(html: html)
+        let root = try HTMLCleaner.findContentRoot(in: doc)
+        // SwiftSoup为片段自动创建body标签
+        XCTAssertFalse(try root.html().isEmpty)
+    }
+
     func testRemoveEmptyElements() throws {
         let html = "<html><body><div></div><p>Content</p><span>  </span></body></html>"
         let doc = try HTMLCleaner.clean(html: html)
