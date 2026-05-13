@@ -36,11 +36,9 @@ public struct Web2Markdown {
         var warnings: [String] = []
         var debugLog = ""
 
-        // 使用提供的配置或基于URL创建默认配置
         let opts = options ?? ConversionOptions(baseURL: url)
         let useDebug = opts.debug
 
-        // 【调试】记录开始时间
         let startTime = Date()
         if useDebug { debugLog += "🔍 Web2Markdown 调试模式\n"; debugLog += "══════════════════════════════\n" }
 
@@ -56,7 +54,33 @@ public struct Web2Markdown {
             debugLog += "   下载耗时: \(String(format: "%.2f", Date().timeIntervalSince(downloadStart)))s\n"
         }
 
-        // 第二步：清洗HTML（移除脚本、广告、导航等）
+        // 第六步（前置）：提取异步内容URL——必须在清洗前用原始HTML提取script标签
+        var asyncResources: [AsyncResource] = []
+        if useDebug { debugLog += "🔌 [6/8] JXKit 执行 JS 提取异步 URL（在清洗前用原始HTML）...\n" }
+        let asyncStart = Date()
+        if opts.includeAsyncContent {
+            do {
+                // 用原始HTML解析临时Document提取异步URL（清洗会删除script标签）
+                let rawDoc = try SwiftSoup.parse(html)
+                asyncResources = try await AsyncContentExtractor.extractAsyncResources(from: rawDoc, pageURL: finalURL)
+            } catch {
+                warnings.append("异步内容提取失败: \(error.localizedDescription)")
+                if useDebug { debugLog += "   ⚠️ 提取失败: \(error.localizedDescription)\n" }
+            }
+        }
+        if useDebug {
+            let textCount = asyncResources.filter { $0.kind == .possibleText || $0.kind == .unknown }.count
+            let mediaCount = asyncResources.filter { $0.kind == .media }.count
+            debugLog += "   提取到 \(asyncResources.count) 个异步资源 (文本候选: \(textCount), 媒体: \(mediaCount))\n"
+            if useDebug && asyncResources.count > 0 {
+                for res in asyncResources {
+                    debugLog += "     - [\(res.source)] \(res.url.absoluteString)\n"
+                }
+            }
+            debugLog += "   异步提取耗时: \(String(format: "%.2f", Date().timeIntervalSince(asyncStart)))s\n"
+        }
+
+        // 第二步：清洗HTML（移除脚本、广告、导航等）——获取干净的正文文档
         if useDebug { debugLog += "🧹 [2/8] 清洗 HTML（去脚本/样式/广告/导航）...\n" }
         let cleanStart = Date()
         let cleanedDoc: HTMLDocument
@@ -85,7 +109,7 @@ public struct Web2Markdown {
         if useDebug {
             let rawKB = Double(rawMarkdown.utf8.count) / 1024.0
             let lineCount = rawMarkdown.components(separatedBy: "\n").count
-            debugLog += "   正文容器标签: <\(try contentRoot.tagNameNormal())>\n"
+            debugLog += "   正文容器标签: <\(contentRoot.tagNameNormal())>\n"
             debugLog += "   原始Markdown大小: \(String(format: "%.1f", rawKB)) KB, \(lineCount) 行\n"
             debugLog += "   转换耗时: \(String(format: "%.2f", Date().timeIntervalSince(convertStart)))s\n"
         }
@@ -99,25 +123,6 @@ public struct Web2Markdown {
             let lineCount = normalizedMarkdown.components(separatedBy: "\n").count
             debugLog += "   规范化后大小: \(String(format: "%.1f", normKB)) KB, \(lineCount) 行\n"
             debugLog += "   AST耗时: \(String(format: "%.2f", Date().timeIntervalSince(astStart)))s\n"
-        }
-
-        // 第六步：提取异步内容URL
-        var asyncResources: [AsyncResource] = []
-        if useDebug { debugLog += "🔌 [6/8] JXKit 执行 JS 提取异步 URL...\n" }
-        let asyncStart = Date()
-        if opts.includeAsyncContent {
-            do {
-                asyncResources = try AsyncContentExtractor.extractAsyncResources(from: cleanedDoc, pageURL: finalURL)
-            } catch {
-                warnings.append("异步内容提取失败: \(error.localizedDescription)")
-                if useDebug { debugLog += "   ⚠️ 提取失败: \(error.localizedDescription)\n" }
-            }
-        }
-        if useDebug {
-            let textCount = asyncResources.filter { $0.kind == .possibleText || $0.kind == .unknown }.count
-            let mediaCount = asyncResources.filter { $0.kind == .media }.count
-            debugLog += "   提取到 \(asyncResources.count) 个异步资源 (文本候选: \(textCount), 媒体: \(mediaCount))\n"
-            debugLog += "   异步提取耗时: \(String(format: "%.2f", Date().timeIntervalSince(asyncStart)))s\n"
         }
 
         // 第七步：下载异步文本内容并转换为Markdown，拼接到末尾
@@ -175,24 +180,19 @@ public struct Web2Markdown {
                 let text = try titleTag.text().trimmingCharacters(in: CharacterSet.whitespacesAndNewlines)
                 if !text.isEmpty { return text }
             }
-            // 回退到h1标签
             if let h1 = try doc.select("h1").first() {
                 let text = try h1.text().trimmingCharacters(in: CharacterSet.whitespacesAndNewlines)
                 if !text.isEmpty { return text }
             }
         } catch {
-            // 提取失败不影响主流程
         }
         return nil
     }
 
     // MARK: - Markdown规范化（使用swift-markdown处理AST）
 
-    /// 使用swift-markdown的Document解析原始Markdown并格式化为规范输出
     private func normalizeMarkdown(_ raw: String, debug: Bool, debugLog: inout String) throws -> String {
-        // 使用swift-markdown的Document解析原始Markdown为AST
         let document = Markdown.Document(parsing: raw)
-        // 使用format()输出规范Markdown——会在块元素间自动插入空行
         let formatted = document.format()
         if debug && formatted.isEmpty && !raw.isEmpty {
             debugLog += "   ⚠️  AST格式化返回空结果（可能解析失败），回退到原始输出\n"
@@ -204,7 +204,7 @@ public struct Web2Markdown {
     // MARK: - 异步内容下载与转换
 
     /// 下载异步资源中的文本内容并转换为Markdown
-    /// - Returns: 拼接好的Markdown字符串（含---分隔线和来源URL说明）
+    /// .md / .markdown 文件直接作为Markdown追加，不包裹在代码块中
     private func downloadAndConvertAsyncContent(
         resources: [AsyncResource],
         options: ConversionOptions,
@@ -218,7 +218,6 @@ public struct Web2Markdown {
         var errorCount = 0
 
         for resource in resources {
-            // 跳过已知的非文本资源
             guard resource.kind != .media else {
                 skipCount += 1
                 if let link = URLFilter.markdownLinkIfNonText(resource.url) {
@@ -229,8 +228,11 @@ public struct Web2Markdown {
 
             do {
                 let content = try await HTMLDownloader.downloadAsyncContent(url: resource.url)
+                // 判断是否为Markdown文件（URL扩展名或内容特征）
+                let isMarkdown = isMarkdownContent(url: resource.url, content: content)
 
                 if content.trimmingCharacters(in: CharacterSet.whitespacesAndNewlines).hasPrefix("<") {
+                    // HTML内容：清洗后转Markdown
                     let doc = try HTMLCleaner.clean(html: content)
                     let contentRoot = try HTMLCleaner.findContentRoot(in: doc)
                     let md = try HTMLParser.convert(element: contentRoot, options: options)
@@ -240,7 +242,16 @@ public struct Web2Markdown {
                         result += md
                         downloadCount += 1
                     }
+                } else if isMarkdown {
+                    // Markdown文件——直接追加，不使用代码块包裹
+                    if !content.trimmingCharacters(in: CharacterSet.whitespacesAndNewlines).isEmpty {
+                        result += "\n\n---\n"
+                        result += "> 异步内容来源: \(resource.url.absoluteString)\n\n"
+                        result += content
+                        downloadCount += 1
+                    }
                 } else {
+                    // 纯文本/JSON等其他内容——代码块包裹
                     if !content.trimmingCharacters(in: CharacterSet.whitespacesAndNewlines).isEmpty {
                         result += "\n\n---\n"
                         result += "> 异步内容来源: \(resource.url.absoluteString)\n\n"
@@ -264,6 +275,26 @@ public struct Web2Markdown {
         }
 
         return result.trimmingCharacters(in: CharacterSet.whitespacesAndNewlines)
+    }
+
+    /// 判断内容是否为Markdown格式（依据URL扩展名或内容特征）
+    private func isMarkdownContent(url: URL, content: String) -> Bool {
+        // 根据URL扩展名判断
+        let ext = url.pathExtension.lowercased()
+        if ext == "md" || ext == "markdown" || ext == "mkd" || ext == "mkdn" {
+            return true
+        }
+        // 根据内容特征判断——以 # 开头或包含Markdown语法特征
+        let trimmed = content.trimmingCharacters(in: CharacterSet.whitespacesAndNewlines)
+        if trimmed.hasPrefix("#") || trimmed.hasPrefix("##") {
+            return true
+        }
+        // URL包含 /raw/ 或 /blob/ 的GitHub原始内容路径
+        let path = url.path.lowercased()
+        if path.contains("/raw/") || path.contains("/blob/") {
+            return true
+        }
+        return false
     }
 
     // MARK: - 文档构建

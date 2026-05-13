@@ -5,7 +5,8 @@ import SwiftSoup
 // MARK: - 异步内容提取器：使用JXKit执行页面JS，捕获异步加载的资源URL
 
 /// 通过JXKit JavaScript引擎执行页面中的内联脚本，
-/// 注入钩子拦截fetch/XHR调用，提取异步加载的内容URL
+/// 注入钩子拦截fetch/XHR调用，提取异步加载的内容URL。
+/// 同时下载外部JS脚本文件，用正则提取其中的URL字面量。
 enum AsyncContentExtractor {
 
     // MARK: JXKit引擎实例——复用提高性能
@@ -18,16 +19,13 @@ enum AsyncContentExtractor {
     /// 在页面脚本执行前注入的全局钩子——拦截fetch和XMLHttpRequest，收集URL
     private static let injectHookJS = """
     (function() {
-        // 初始化全局URL收集数组
         if (typeof __web2md_captured_urls === 'undefined') {
             __web2md_captured_urls = [];
         }
 
-        // 保存原始函数引用
         const _fetch = fetch;
         const _XHROpen = XMLHttpRequest.prototype.open;
 
-        // 劫持fetch函数——记录请求URL
         fetch = function(url, options) {
             try {
                 if (typeof url === 'string') {
@@ -36,11 +34,9 @@ enum AsyncContentExtractor {
                     __web2md_captured_urls.push(url.url);
                 }
             } catch(e) {}
-            // 实际发起请求不阻塞
             return _fetch.apply(this, arguments);
         };
 
-        // 劫持XMLHttpRequest.prototype.open——记录URL
         XMLHttpRequest.prototype.open = function(method, url) {
             try {
                 if (typeof url === 'string') {
@@ -50,7 +46,6 @@ enum AsyncContentExtractor {
             return _XHROpen.apply(this, arguments);
         };
 
-        // 同时监听DOM API中的网络请求——sendBeacon等方法
         const _sendBeacon = navigator.sendBeacon;
         navigator.sendBeacon = function(url, data) {
             try {
@@ -69,7 +64,6 @@ enum AsyncContentExtractor {
         if (typeof __web2md_captured_urls === 'undefined') {
             return JSON.stringify([]);
         }
-        // 去重后返回JSON数组
         var unique = [];
         var seen = {};
         for (var i = 0; i < __web2md_captured_urls.length; i++) {
@@ -102,7 +96,7 @@ enum AsyncContentExtractor {
             console = { log: function() {}, error: function() {}, warn: function() {} };
         }
         if (typeof Promise === 'undefined') {
-            Promise = function(executor) { executor(function(){}, function(){}); };
+            Promise = function(executor) { executor(function(){},function(){}); };
             Promise.reject = function() { return { then: function() {} }; };
         }
         if (typeof JSON === 'undefined') {
@@ -110,6 +104,41 @@ enum AsyncContentExtractor {
         }
         if (typeof window === 'undefined') {
             window = {};
+        }
+        if (typeof document === 'undefined') {
+            document = {
+                querySelector: function() { return null; },
+                querySelectorAll: function() { return []; },
+                getElementById: function() { return null; },
+                getElementsByClassName: function() { return []; },
+                getElementsByTagName: function() { return []; },
+                createElement: function() { return { style: {}, setAttribute: function(){} }; },
+                body: { appendChild: function(){}, children: [] },
+                head: { appendChild: function(){}, children: [] },
+                location: { href: '' },
+                addEventListener: function() {},
+            };
+        }
+        if (typeof location === 'undefined') {
+            location = { href: '', protocol: 'https:', host: '', pathname: '/' };
+        }
+        if (typeof setTimeout === 'undefined') {
+            setTimeout = function(fn, delay) { if (typeof fn === 'function') fn(); return 0; };
+        }
+        if (typeof setInterval === 'undefined') {
+            setInterval = function() { return 0; };
+        }
+        if (typeof clearTimeout === 'undefined') {
+            clearTimeout = function() {};
+        }
+        if (typeof clearInterval === 'undefined') {
+            clearInterval = function() {};
+        }
+        if (typeof self === 'undefined') {
+            self = window;
+        }
+        if (typeof globalThis === 'undefined') {
+            globalThis = window;
         }
     })();
     """
@@ -121,12 +150,10 @@ enum AsyncContentExtractor {
     /// - Returns: 外部脚本URL列表
     static func extractExternalScriptURLs(from doc: Document) throws -> [URL] {
         var urls: [URL] = []
-        // 选择所有带src属性的script标签
         let scripts = try doc.select("script[src]")
         for script in scripts {
             let src = try script.attr("src")
             guard !src.isEmpty else { continue }
-            // 解析为URL
             if let url = URL(string: src) {
                 urls.append(url)
             }
@@ -136,24 +163,32 @@ enum AsyncContentExtractor {
 
     // MARK: - 从script标签提取内联JS中的URL
 
-    /// 使用正则从内联JS代码中提取URL字符串
+    /// 使用正则从内联JS代码中提取URL字符串（只提取明确的http/https URL和相对路径）
     /// - Parameter jsCode: 内联JavaScript代码
     /// - Returns: 提取到的URL列表
     static func extractURLsFromInlineJS(_ jsCode: String) -> [String] {
         var urls: Set<String> = []
-        // 匹配常见的URL模式：fetch("url"), url: "url", 'url', 等
         let patterns = [
-            #"(?:fetch|get|post|put|delete|ajax)\s*\(\s*["']([^"']+)["']"#,
-            #"["'](https?://[^"']+)["']"#,
-            #"(?:url|src|href|endpoint|api|resource)\s*:\s*["']([^"']+)["']"#,
+            // 绝对URL：http:// 或 https:// 开头
+            #"https?://[^\s"'<>\[\]]+"#,
+            // 相对路径：以/开头，后跟路径字符
+            #"(?<=["'\s])(/[a-zA-Z0-9._\-/%?=&@#+]+\.(?:html?|json|xml|md|txt|js|css|yml|yaml)(?:[?#][^\s"'<>]*)?)"#,
+            // fetch/XMLHttpRequest 调用中的URL字符串参数
+            #"(?:fetch|axios\.\w+|\.ajax)\s*\(\s*["']([^"']+)["']"#,
         ]
         for pattern in patterns {
             if let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) {
                 let range = NSRange(jsCode.startIndex..., in: jsCode)
                 let matches = regex.matches(in: jsCode, options: [], range: range)
                 for match in matches {
-                    if let captureRange = Range(match.range(at: 1), in: jsCode) {
-                        urls.insert(String(jsCode[captureRange]))
+                    // 根据pattern决定取哪个group
+                    let captureIndex = pattern.hasPrefix("https?://") ? 0 : 1
+                    if captureIndex < match.numberOfRanges,
+                       let captureRange = Range(match.range(at: captureIndex), in: jsCode) {
+                        let urlStr = String(jsCode[captureRange])
+                        if isValidURL(urlStr) {
+                            urls.insert(urlStr)
+                        }
                     }
                 }
             }
@@ -161,41 +196,197 @@ enum AsyncContentExtractor {
         return Array(urls)
     }
 
-    // MARK: - 使用JXKit执行页面脚本并收集URL
+    /// 验证字符串是否像真实的URL（排除单词/符号等假阳性）
+    private static func isValidURL(_ urlStr: String) -> Bool {
+        // 绝对URL必须包含 ://
+        if urlStr.hasPrefix("http://") || urlStr.hasPrefix("https://") {
+            // 去掉协议后至少还有域名部分
+            let rest = urlStr.dropFirst(urlStr.hasPrefix("https://") ? 8 : 7)
+            // 排除没有域名的情况（如 "https://" 后面是特殊字符）
+            if rest.isEmpty || rest.count < 2 { return false }
+            return true
+        }
+        // 相对路径验证：以/开头且有文件扩展名或路径段
+        if urlStr.hasPrefix("/") {
+            // 排除单字符路径如 "/"
+            if urlStr.count <= 1 { return false }
+            // 排除显然不是路径的如 "/stroke" 后面直接结束（太短且无扩展名）
+            let hasExtension = urlStr.contains(".")
+            let pathSegments = urlStr.split(separator: "/")
+            if pathSegments.count >= 2 || hasExtension { return true }
+            // 单段路径但足够长（如 /api/...）
+            return urlStr.contains("/") && urlStr.count > 5
+        }
+        return false
+    }
 
-    /// 使用JXKit执行HTML中的内联JS并收集异步请求URL
-    /// - Parameters:
-    ///   - doc: 清洗后的SwiftSoup Document
-    ///   - pageURL: 页面URL，用于解析相对路径
-    /// - Returns: AsyncResource列表
-    static func extractAsyncResources(from doc: Document, pageURL: URL) throws -> [AsyncResource] {
+    // MARK: - 从HTML元素属性中提取URL
+
+    /// 从HTML元素的data-*属性中提取可能的异步内容URL
+    /// 例如 data-url, data-src, data-href, data-load 等
+    static func extractURLsFromDataAttributes(from doc: Document) throws -> [String] {
+        var urls: Set<String> = []
+        let elements = try doc.select("[data-url],[data-src],[data-href],[data-load],[data-source],[data-endpoint],[data-api],[data-content]")
+        for element in elements {
+            let attrNames = ["data-url", "data-src", "data-href", "data-load", "data-source", "data-endpoint", "data-api", "data-content"]
+            for attr in attrNames {
+                let value = try element.attr(attr)
+                if !value.isEmpty && (value.hasPrefix("http") || value.hasPrefix("/") || value.contains(".")) {
+                    urls.insert(value)
+                }
+            }
+        }
+        return Array(urls)
+    }
+
+    /// 从turbo-frame及README链接等HTML元素中提取异步加载的URL
+    static func extractURLsFromAsyncElements(from doc: Document) throws -> [String] {
+        var urls: Set<String> = []
+        // turbo-frame 的 src 属性指向异步加载的HTML片段
+        let turboFrames = try doc.select("turbo-frame[src]")
+        for frame in turboFrames {
+            let src = try frame.attr("src")
+            if !src.isEmpty { urls.insert(src) }
+        }
+        // 提取指向 README.md / README.markdown 等的链接
+        let readmeLinks = try doc.select("a[href]")
+        for link in readmeLinks {
+            let href = try link.attr("href")
+            let lowerHref = href.lowercased()
+            if lowerHref.contains("readme") || lowerHref.hasSuffix(".md") || lowerHref.hasSuffix(".markdown") {
+                urls.insert(href)
+            }
+        }
+        return Array(urls)
+    }
+
+    // MARK: - 下载外部JS脚本并提取URL
+
+    /// 下载外部JS脚本文件，用正则提取其中的URL字面量
+    static func extractURLsFromExternalScript(scriptURL: URL, pageURL: URL) async -> [AsyncResource] {
         var resources: [AsyncResource] = []
 
-        // 第一步：注入polyfill和钩子代码，建立拦截环境
+        do {
+            let resolvedURL: URL
+            if scriptURL.scheme?.isEmpty ?? true {
+                if let resolved = URL(string: scriptURL.absoluteString, relativeTo: pageURL) {
+                    resolvedURL = resolved
+                } else {
+                    return []
+                }
+            } else {
+                resolvedURL = scriptURL
+            }
+
+            let jsCode = try await HTMLDownloader.downloadAsyncContent(url: resolvedURL)
+
+            // 用正则从JS中提取URL
+            let urls = extractURLsFromInlineJS(jsCode)
+            for urlStr in urls {
+                // 只保留看起来像异步数据端点的URL（非库文档/官网URL）
+                if isValidAsyncContentURL(urlStr) {
+                    if let url = URL(string: urlStr) ?? URL(string: urlStr, relativeTo: pageURL) {
+                        let kind: AsyncResource.ResourceKind = URLFilter.isTextURL(url) ? .possibleText : .media
+                        resources.append(AsyncResource(url: url, source: "external_js_regex", kind: kind))
+                    }
+                }
+            }
+
+            do {
+                _ = try jxContext.eval(jsCode)
+            } catch {
+            }
+        } catch {
+        }
+
+        return resources
+    }
+
+    /// 判断URL是否可能是异步数据端点（排除库文档、官网、CDN等非数据URL）
+    private static func isValidAsyncContentURL(_ urlStr: String) -> Bool {
+        // 相对路径是强烈信号
+        if urlStr.hasPrefix("/") { return true }
+        guard urlStr.hasPrefix("http") else { return false }
+        // 排除已知文档/官网域名
+        let noiseDomains = [
+            "github.com/highlightjs", "highlight.js.org",
+            "www.w3.org", "w3.org",
+            "lodash.com", "jquery.org", "jquery.com",
+            "underscorejs.org", "en.wikipedia.org", "wikipedia.org",
+            "openjsf.org", "opensource.org",
+            "tldrlegal.com", "engelschall.com",
+            "chevrotain.io", "langium.org", "vega.github.io",
+            "turbo.hotwired.dev", "github.com/highlightjs",
+            "cloudflareinsights.com", "github.com/mermaid-js",
+            "github.com/uuidjs", "github.com/markedjs",
+            "github.com/jquery", "github.com/nodeca",
+            "github.com/chevrotain",
+        ]
+        for domain in noiseDomains {
+            if urlStr.contains(domain) { return false }
+        }
+        // 保留可能的数据端点URL
+        return true
+    }
+
+    // MARK: - 使用JXKit执行页面脚本并收集URL（同步部分：内联JS + 属性提取）
+
+    /// 处理内联JS和HTML属性的同步URL提取
+    private static func extractInlineAndHookResources(from doc: Document, pageURL: URL) throws -> [AsyncResource] {
+        var resources: [AsyncResource] = []
+
+        // 注入polyfill和钩子代码，建立拦截环境
         _ = try jxContext.eval(polyfillJS)
         _ = try jxContext.eval(injectHookJS)
 
-        // 第二步：提取所有内联script内容并逐条执行
+        // 提取所有内联script内容并逐条执行
         let scripts = try doc.select("script:not([src])")
         for script in scripts {
             let jsCode = try script.html()
             guard !jsCode.isEmpty else { continue }
-            // 使用正则从JS代码中提取硬编码的URL（补充JXKit执行不到的URL）
+            // 使用正则从JS代码中提取硬编码的URL
             let inlineURLs = extractURLsFromInlineJS(jsCode)
             for urlStr in inlineURLs {
-                if let url = URL(string: urlStr) {
-                    resources.append(AsyncResource(url: url, source: "inline_js_regex", kind: .unknown))
+                // 只保留有效URL且非已知噪声URL
+                if isValidURL(urlStr) && isValidAsyncContentURL(urlStr) {
+                    if let url = URL(string: urlStr) ?? URL(string: urlStr, relativeTo: pageURL) {
+                        if !resources.contains(where: { $0.url.absoluteString == url.absoluteString }) {
+                            resources.append(AsyncResource(url: url, source: "inline_js_regex", kind: .unknown))
+                        }
+                    }
                 }
             }
-            // 在JXKit中执行脚本——可能触发fetch/XHR钩子
+            // 在JXKit中执行脚本
             do {
                 _ = try jxContext.eval(jsCode)
             } catch {
-                // 单条脚本执行失败不阻断整体流程（JS依赖DOM可能导致报错）
+                // 执行失败不阻断流程
             }
         }
 
-        // 第三步：收集钩子捕获到的URL
+        // 提取HTML data-* 属性中的URL
+        let attrURLs = try extractURLsFromDataAttributes(from: doc)
+        for urlStr in attrURLs {
+            if let url = URL(string: urlStr) ?? URL(string: urlStr, relativeTo: pageURL) {
+                if !resources.contains(where: { $0.url.absoluteString == url.absoluteString }) {
+                    let kind: AsyncResource.ResourceKind = URLFilter.isTextURL(url) ? .possibleText : .media
+                    resources.append(AsyncResource(url: url, source: "data_attr", kind: kind))
+                }
+            }
+        }
+
+        // 提取turbo-frame及README链接中的URL
+        let asyncURLs = try extractURLsFromAsyncElements(from: doc)
+        for urlStr in asyncURLs {
+            if let url = URL(string: urlStr) ?? URL(string: urlStr, relativeTo: pageURL) {
+                if !resources.contains(where: { $0.url.absoluteString == url.absoluteString }) {
+                    let kind: AsyncResource.ResourceKind = URLFilter.isTextURL(url) ? .possibleText : .media
+                    resources.append(AsyncResource(url: url, source: "html_element", kind: kind))
+                }
+            }
+        }
+
+        // 收集JXKit钩子捕获到的URL
         let collectedJSON: String
         do {
             collectedJSON = try jxContext.eval(collectURLsJS).string
@@ -205,12 +396,70 @@ enum AsyncContentExtractor {
         if let data = collectedJSON.data(using: .utf8),
            let capturedURLs = try? JSONDecoder().decode([String].self, from: data) {
             for urlStr in capturedURLs {
-                // 解析URL，支持相对路径转绝对路径
                 if let url = URL(string: urlStr) ?? URL(string: urlStr, relativeTo: pageURL) {
-                    // 避免重复添加
                     if !resources.contains(where: { $0.url.absoluteString == url.absoluteString }) {
                         let kind: AsyncResource.ResourceKind = URLFilter.isTextURL(url) ? .possibleText : .media
                         resources.append(AsyncResource(url: url, source: "jxkit_hook", kind: kind))
+                    }
+                }
+            }
+        }
+
+        return resources
+    }
+
+    // MARK: - 对外主入口：完整提取流程（同步+异步）
+
+    /// 完整提取HTML中的异步资源URL（包括内联JS、外部JS、HTML属性）
+    /// - Parameters:
+    ///   - doc: 清洗前的SwiftSoup Document（需保留script标签）
+    ///   - pageURL: 页面URL，用于解析相对路径
+    /// - Returns: AsyncResource列表
+    static func extractAsyncResources(from doc: Document, pageURL: URL) async throws -> [AsyncResource] {
+        var resources: [AsyncResource] = []
+
+        // 第一步：同步处理内联JS + HTML属性 + JXKit钩子捕获
+        let inlineResources = try extractInlineAndHookResources(from: doc, pageURL: pageURL)
+        resources.append(contentsOf: inlineResources)
+
+        // 第二步：获取外部script标签的URL列表
+        let externalScriptURLs = try extractExternalScriptURLs(from: doc)
+
+        // 第三步：异步下载外部JS并提取URL（仅下载同域脚本避免大量库文件噪声）
+        var externalResources: [AsyncResource] = []
+        let pageHost = pageURL.host ?? ""
+        for scriptURL in externalScriptURLs {
+            // 只下载同域脚本（页面本身的JS最可能包含异步内容URL）
+            let scriptHost = scriptURL.host ?? ""
+            let isSameHost = scriptHost.isEmpty || scriptHost == pageHost
+                || pageHost.hasSuffix(scriptHost) || scriptHost.hasSuffix(pageHost)
+            if isSameHost {
+                let extracted = await extractURLsFromExternalScript(scriptURL: scriptURL, pageURL: pageURL)
+                externalResources.append(contentsOf: extracted)
+            }
+        }
+
+        // 合并外部JS提取的结果（去重）
+        for resource in externalResources {
+            if !resources.contains(where: { $0.url.absoluteString == resource.url.absoluteString }) {
+                resources.append(resource)
+            }
+        }
+
+        // 第四步：再次收集JXKit钩子（外部JS执行后可能触发新URL）
+        let collectedJSON: String
+        do {
+            collectedJSON = try jxContext.eval(collectURLsJS).string
+        } catch {
+            collectedJSON = "[]"
+        }
+        if let data = collectedJSON.data(using: .utf8),
+           let capturedURLs = try? JSONDecoder().decode([String].self, from: data) {
+            for urlStr in capturedURLs {
+                if let url = URL(string: urlStr) ?? URL(string: urlStr, relativeTo: pageURL) {
+                    if !resources.contains(where: { $0.url.absoluteString == url.absoluteString }) {
+                        let kind: AsyncResource.ResourceKind = URLFilter.isTextURL(url) ? .possibleText : .media
+                        resources.append(AsyncResource(url: url, source: "jxkit_hook_external", kind: kind))
                     }
                 }
             }

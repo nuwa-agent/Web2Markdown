@@ -427,7 +427,7 @@ final class AsyncContentExtractorTests: XCTestCase {
         XCTAssertEqual(urls.count, 0)
     }
 
-    func testExtractAsyncResources() throws {
+    func testExtractAsyncResources() async throws {
         let html = """
         <html><body>
         <script>fetch('https://api.example.com/comments.json')</script>
@@ -436,7 +436,7 @@ final class AsyncContentExtractorTests: XCTestCase {
         """
         let doc = try SwiftSoup.parse(html)
         let pageURL = URL(string: "https://example.com")!
-        let resources = try AsyncContentExtractor.extractAsyncResources(from: doc, pageURL: pageURL)
+        let resources = try await AsyncContentExtractor.extractAsyncResources(from: doc, pageURL: pageURL)
         // 验证能提取到内联JS中的URL
         let hasAPIURL = resources.contains { $0.url.absoluteString.contains("api.example.com") }
         XCTAssertTrue(hasAPIURL)
