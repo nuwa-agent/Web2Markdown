@@ -283,12 +283,17 @@ enum AsyncContentExtractor {
     ///   - pageURL: 页面URL作为基准
     /// - Returns: 绝对URL，保证有host和scheme；解析失败返回nil
     static func resolveToAbsoluteURL(_ urlStr: String, pageURL: URL) -> URL? {
+        // 规范化URL：修复Apple Developer等服务器产生的 /.md 路径错误（应为 .md）
+        var normalized = urlStr
+        if normalized.contains("/.md") {
+            normalized = normalized.replacingOccurrences(of: "/.md", with: ".md")
+        }
         // 已经是绝对URL（有host有scheme）直接返回
-        if let url = URL(string: urlStr), url.scheme != nil, url.host != nil, !url.host!.isEmpty {
+        if let url = URL(string: normalized), url.scheme != nil, url.host != nil, !url.host!.isEmpty {
             return url
         }
         // 相对路径——基于pageURL解析，取absoluteURL确保有完整scheme+host
-        guard let resolved = URL(string: urlStr, relativeTo: pageURL) else { return nil }
+        guard let resolved = URL(string: normalized, relativeTo: pageURL) else { return nil }
         let absoluteURL = resolved.absoluteURL
         guard absoluteURL.host != nil, !absoluteURL.host!.isEmpty else { return nil }
         return absoluteURL
