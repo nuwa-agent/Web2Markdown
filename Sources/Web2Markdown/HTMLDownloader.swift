@@ -18,6 +18,9 @@ enum HTMLDownloader {
         return URLSession(configuration: config)
     }()
 
+    /// 浏览器 User-Agent —— 一些防爬网站根据UA返回不同内容（如盗版站将非浏览器UA重定向到伪装页）
+    private static let browserUserAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36 Web2Markdown/1.0"
+
     // MARK: - 下载HTML页面
 
     /// 下载URL指向的HTML页面内容
@@ -26,8 +29,7 @@ enum HTMLDownloader {
     static func download(url: URL) async throws -> (html: String, finalURL: URL, contentType: String?) {
         var request = URLRequest(url: url)
         request.httpMethod = "GET"
-        // GitHub 等站点需要 User-Agent，否则可能被拒绝连接
-        request.setValue("Web2Markdown/1.0", forHTTPHeaderField: "User-Agent")
+        request.setValue(browserUserAgent, forHTTPHeaderField: "User-Agent")
         request.setValue("text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8", forHTTPHeaderField: "Accept")
 
         // 使用async/await方式获取响应数据
@@ -78,7 +80,7 @@ enum HTMLDownloader {
     static func downloadAsyncContent(url: URL) async throws -> String {
         var request = URLRequest(url: url)
         request.httpMethod = "GET"
-        request.setValue("Web2Markdown/1.0", forHTTPHeaderField: "User-Agent")
+        request.setValue(browserUserAgent, forHTTPHeaderField: "User-Agent")
         request.setValue("text/*,application/json,application/xml,*/*", forHTTPHeaderField: "Accept")
 
         let (data, response) = try await session.data(for: request)
