@@ -10,7 +10,7 @@ enum HTMLCleaner {
     /// 需要完整移除的标签（包括标签本身和内容）
     private static let removeTags: Set<String> = [
         "script", "style", "noscript", "iframe", "object", "embed", "applet",
-        "canvas", "svg", "video", "audio", "source",
+        "canvas", "svg", "video", "audio", "source", "template",
     ]
 
     /// 广告相关CSS选择器模式——通过类名或ID匹配广告元素
