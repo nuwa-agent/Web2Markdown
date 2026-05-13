@@ -6,7 +6,7 @@ Web2Markdown 是一个 Swift 库，将网页 URL 的 HTML 内容转换为干净�
 
 ## 功能特性
 
-- **HTML → Markdown**：支持标题、段落、链接、图片、列表、引用块、代码块、表格等全部常见 HTML 元素
+- **HTML -> Markdown**：支持标题、段落、链接、图片、列表、引用块、代码块、表格等全部常见 HTML 元素
 - **HTML 清洗**：自动移除 `<script>`、`<style>`、广告元素、导航栏、页脚等非正文内容
 - **表格支持**：HTML `<table>` 转换为 GFM（GitHub Flavored Markdown）格式表格
 - **异步内容提取**：通过 JXKit（JavaScriptCore）执行页面 JS，捕获 AJAX/fetch 请求的 URL，下载并拼接到 Markdown 末尾
@@ -18,35 +18,35 @@ Web2Markdown 是一个 Swift 库，将网页 URL 的 HTML 内容转换为干净�
 
 ```
 URL
-  │
-  ▼
-HTMLDownloader ─── URLSession 下载HTML，Content-Type过滤
-  │
-  ▼
-HTMLCleaner ─── SwiftSoup 清洗HTML（去script/style/广告/导航）
-  │
-  ├──── AsyncContentExtractor ─── JXKit 执行JS，提取异步URL
-  │         │
-  │         ▼
-  │    URLFilter ─── 区分文本/非文本资源
-  │         │
-  │         ▼
-  │    HTMLDownloader ─── 下载文本内容
-  │         │
-  │         ▼
-  │    HTMLCleaner + HTMLParser ─── 转Markdown
-  │
-  ▼
-HTMLParser ─── SwiftSoup DOM遍历 → Markdown字符串
-  │
-  ├── TableConverter ─── <table> → GFM表格
-  │
-  ▼
-Markdown.Document ─── swift-markdown AST 验证+格式化
-  │
-  ├── 异步内容（--- 分隔线 + 来源链接）
-  │
-  ▼
+  |
+  v
+HTMLDownloader --- URLSession 下载HTML，Content-Type过滤
+  |
+  v
+HTMLCleaner --- SwiftSoup 清洗HTML（去script/style/广告/导航）
+  |
+  +--- AsyncContentExtractor --- JXKit 执行JS，提取异步URL
+  |         |
+  |         v
+  |    URLFilter --- 区分文本/非文本资源
+  |         |
+  |         v
+  |    HTMLDownloader --- 下载文本内容
+  |         |
+  |         v
+  |    HTMLCleaner + HTMLParser --- 转Markdown
+  |
+  v
+HTMLParser --- SwiftSoup DOM遍历 -> Markdown字符串
+  |
+  +-- TableConverter --- <table> -> GFM表格
+  |
+  v
+Markdown.Document --- swift-markdown AST 验证+格式化
+  |
+  +-- 异步内容（--- 分隔线 + 来源链接）
+  |
+  v
 最终 Markdown 文档
 ```
 
@@ -54,14 +54,14 @@ Markdown.Document ─── swift-markdown AST 验证+格式化
 
 ```
 Sources/Web2Markdown/
-├── Web2Markdown.swift          # 库对外入口，组装8步转换流程
-├── Models.swift                # 数据模型（AsyncResource, ConversionOptions, ConversionResult, 错误类型）
-├── HTMLDownloader.swift        # URL下载 + Content-Type过滤
-├── HTMLCleaner.swift           # 清洗HTML（去脚本/样式/广告/导航）
-├── HTMLParser.swift            # SwiftSoup HTML DOM → Markdown 核心转换
-├── TableConverter.swift        # HTML <table> → GFM Markdown表格
-├── AsyncContentExtractor.swift # JXKit 执行JS，捕获异步请求URL
-└── URLFilter.swift             # URL过滤（区分文本/非文本资源）
++-- Web2Markdown.swift          # 库对外入口，组装8步转换流程
++-- Models.swift                # 数据模型（AsyncResource, ConversionOptions, ConversionResult, 错误类型）
++-- HTMLDownloader.swift        # URL下载 + Content-Type过滤
++-- HTMLCleaner.swift           # 清洗HTML（去脚本/样式/广告/导航）
++-- HTMLParser.swift            # SwiftSoup HTML DOM -> Markdown 核心转换
++-- TableConverter.swift        # HTML <table> -> GFM Markdown表格
++-- AsyncContentExtractor.swift # JXKit 执行JS，捕获异步请求URL
++-- URLFilter.swift             # URL过滤（区分文本/非文本资源）
 ```
 
 ## 使用方法
@@ -109,11 +109,11 @@ public struct ConversionResult {
 
 ## 依赖
 
-| 依赖 | 用途 |
-|------|------|
-| [SwiftSoup](https://github.com/scinfu/SwiftSoup) | HTML DOM 解析和操作 |
-| [swift-markdown](https://github.com/apple/swift-markdown) | Markdown AST 解析和格式化 |
-| [JXKit](https://github.com/jectivex/JXKit) | JavaScript 引擎，执行页面 JS 提取异步 URL |
+| 依赖 | 用途 | 许可证 |
+|------|------|--------|
+| [SwiftSoup](https://github.com/scinfu/SwiftSoup) | HTML DOM 解析和操作 | MIT |
+| [swift-markdown](https://github.com/apple/swift-markdown) | Markdown AST 解析和格式化 | Apache 2.0 |
+| [JXKit](https://github.com/jectivex/JXKit) | JavaScript 引擎，执行页面 JS 提取异步 URL | LGPL-3.0 |
 
 ## 关键设计决策
 
@@ -136,7 +136,7 @@ public struct ConversionResult {
 | `<ul><li>` | `- item` |
 | `<ol><li>` | `1. item` |
 | `<blockquote>` | `> quoted` |
-| `<pre><code>` | ` ```lang\ncode\n``` ` |
+| `<pre><code>` |  ```lang\ncode\n```  |
 | `<strong>/<b>` | `**bold**` |
 | `<em>/<i>` | `*italic*` |
 | `<del>` | `~~strikethrough~~` |
@@ -149,7 +149,7 @@ public struct ConversionResult {
 1. JXKit 注入钩子拦截 `fetch()` 和 `XMLHttpRequest.open()`
 2. 执行页面内联 `<script>` 内容
 3. 正则提取 JS 代码中的 URL 字面量
-4. 收集 URL → URLFilter 过滤 → 下载文本内容 → 转换为 Markdown
+4. 收集 URL -> URLFilter 过滤 -> 下载文本内容 -> 转换为 Markdown
 5. 追加到主体 Markdown 末尾，加 `---` 分隔线和来源说明
 
 ### 非文本过滤规则
@@ -162,3 +162,7 @@ public struct ConversionResult {
 | 文档 | pdf, doc, xls, ppt... |
 | 压缩 | zip, tar, gz, rar... |
 | 字体 | woff, woff2, ttf, otf... |
+
+## 许可证
+
+本模块是 [Web2Markdown](https://github.com/your-org/Web2Markdown) 项目的一部分，使用 **MIT 许可证**。

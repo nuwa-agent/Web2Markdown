@@ -6,10 +6,20 @@
 
 ## 安装
 
+### 从源码编译
+
 ```bash
-cd /path/to/Web2Markdown
+git clone https://github.com/your-org/Web2Markdown.git
+cd Web2Markdown
 swift build -c release
 # 二进制文件在 .build/release/web2md
+```
+
+### 使用 Swift Package Manager（开发中）
+
+```bash
+# 未来可通过 Homebrew 安装
+brew install web2md
 ```
 
 ## 使用方法
@@ -34,6 +44,7 @@ web2md https://example.com/article -o article.md
 | `--no-async` | | 不提取页面异步加载的内容 | 提取异步内容 |
 | `--no-filter` | | 不过滤广告和导航元素 | 过滤广告 |
 | `--timeout <seconds>` | `-t` | 异步内容请求超时（秒） | 10.0 |
+| `--debug` | | 输出转换过程详细信息到 stderr | 关闭 |
 
 ### 示例
 
@@ -46,6 +57,9 @@ web2md https://example.com --no-async
 
 # 转换页面，30秒超时
 web2md https://example.com --timeout 30
+
+# 调试模式
+web2md https://example.com --debug
 
 # 组合使用
 web2md https://example.com -o result.md --no-images --timeout 30
@@ -70,4 +84,36 @@ web2md https://example.com -o result.md --no-images --timeout 30
 异步加载的内容...
 ```
 
-警告信息输出到 stderr，不污染 Markdown 内容。
+- 调试信息和警告输出到 stderr，不污染 Markdown 内容
+- 多行文本使用代码块包裹
+- JSON 内容使用代码块包裹并标注类型
+
+## 输出示例
+
+### 基本转换
+
+```bash
+$ web2md https://swift.org/blog
+```
+
+```markdown
+# Swift 官方博客
+
+> 原文地址: https://www.swift.org/blog/
+
+## 最新文章
+
+Swift 6.2 引入了新的并发模型...
+```
+
+### 调试模式
+
+```bash
+$ web2md https://example.com --debug 2>debug.log
+```
+
+查看 `debug.log` 获取转换过程的详细信息（下载耗时、清洗规则匹配、异步资源列表等）。
+
+## 许可证
+
+本工具是 [Web2Markdown](https://github.com/your-org/Web2Markdown) 项目的一部分，使用 **MIT 许可证**。
