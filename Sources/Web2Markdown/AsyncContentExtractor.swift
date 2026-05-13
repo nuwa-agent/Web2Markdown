@@ -344,6 +344,13 @@ enum AsyncContentExtractor {
             let href = try link.attr("href")
             if !href.isEmpty { urls.insert(href) }
         }
+        // 提取 <link rel="llms" type="text/plain"> ——
+        // 新一代AI友好标准，通过llms.txt索引暴露静态Markdown文件路径
+        let llmsLinks = try doc.select("link[rel='llms']")
+        for link in llmsLinks {
+            let href = try link.attr("href")
+            if !href.isEmpty { urls.insert(href) }
+        }
         return Array(urls)
     }
 

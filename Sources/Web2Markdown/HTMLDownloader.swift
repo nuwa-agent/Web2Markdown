@@ -93,8 +93,12 @@ enum HTMLDownloader {
 
         // 提取Content-Type并验证是否为文本
         let contentType = (response as? HTTPURLResponse)?.allHeaderFields["Content-Type"] as? String
-        guard URLFilter.shouldDownloadAsText(url: url, contentType: contentType) else {
-            throw DownloadError.nonTextContent(contentType: contentType ?? "unknown")
+        // .md文件即使Content-Type为octet-stream也应接受（静态文件服务器常见问题）
+        if !URLFilter.shouldDownloadAsText(url: url, contentType: contentType) {
+            let ext = url.pathExtension.lowercased()
+            if ext != "md" && ext != "markdown" {
+                throw DownloadError.nonTextContent(contentType: contentType ?? "unknown")
+            }
         }
 
         guard !data.isEmpty else { throw DownloadError.emptyContent }

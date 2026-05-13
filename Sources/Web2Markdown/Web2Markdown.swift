@@ -97,9 +97,13 @@ public struct Web2Markdown {
             debugLog += "   清洗耗时: \(String(format: "%.2f", Date().timeIntervalSince(cleanStart)))s\n"
         }
 
-        // 第三步：提取页面标题
+        // 第三步：提取页面标题和描述
         let title = extractTitle(from: cleanedDoc) ?? finalURL.absoluteString
+        let description = extractMetaDescription(from: cleanedDoc)
         if useDebug { debugLog += "📝 [3/8] 提取标题: \(title)\n" }
+        if let desc = description, useDebug {
+            debugLog += "   描述: \(desc.prefix(80))...\n"
+        }
 
         // 第四步：定位正文容器并转换为Markdown
         if useDebug { debugLog += "🔄 [4/8] DOM 遍历转换为 Markdown...\n" }
@@ -143,8 +147,20 @@ public struct Web2Markdown {
             }
         }
 
+        if isContentEmpty && primaryMarkdown.trimmingCharacters(in: .whitespacesAndNewlines).count < 50 {
+            // 回退方案2：llms.txt标准（platform.xiaomimimo.com等AI友好站点）
+            if useDebug { debugLog += "⚠️  [5.5] 正文为空，尝试 llms.txt 标准...\n" }
+            do {
+                if let fallback = try await fetchLLMSTXTContent(from: cleanedDoc, pageURL: finalURL, debug: useDebug, debugLog: &debugLog) {
+                    primaryMarkdown = fallback
+                }
+            } catch {
+                if useDebug { debugLog += "   ⚠️  llms.txt回退失败: \(error.localizedDescription)\n" }
+            }
+        }
+
         if isContentEmpty && primaryMarkdown.trimmingCharacters(in: .whitespacesAndNewlines).count < 50 && !remainingResources.isEmpty {
-            // 回退方案2：alternate Markdown链接（developer.apple.com等）
+            // 回退方案3：alternate Markdown链接（developer.apple.com等）
             if useDebug { debugLog += "⚠️  [5.5] 正文为空，尝试回退到 alternate Markdown 链接...\n" }
             do {
                 let (fallbackMD, fallbackRemaining) = try await fetchAlternateMarkdown(
@@ -189,6 +205,7 @@ public struct Web2Markdown {
         let fullMarkdown = buildDocument(
             title: title,
             sourceURL: finalURL,
+            description: description,
             markdown: allMarkdown,
             asyncResources: asyncResources
         )
@@ -223,6 +240,24 @@ public struct Web2Markdown {
             }
             if let h1 = try doc.select("h1").first() {
                 let text = try h1.text().trimmingCharacters(in: CharacterSet.whitespacesAndNewlines)
+                if !text.isEmpty { return text }
+            }
+        } catch {
+        }
+        return nil
+    }
+
+    /// 提取页面 SEO 描述（og:description > meta description）
+    private func extractMetaDescription(from doc: HTMLDocument) -> String? {
+        do {
+            // 优先 og:description（社交分享描述，通常更精确）
+            if let ogDesc = try doc.select("meta[property='og:description']").first() {
+                let text = try ogDesc.attr("content").trimmingCharacters(in: CharacterSet.whitespacesAndNewlines)
+                if !text.isEmpty { return text }
+            }
+            // 回退到 meta description
+            if let metaDesc = try doc.select("meta[name='description']").first() {
+                let text = try metaDesc.attr("content").trimmingCharacters(in: CharacterSet.whitespacesAndNewlines)
                 if !text.isEmpty { return text }
             }
         } catch {
@@ -294,6 +329,80 @@ public struct Web2Markdown {
         guard !trimmed.isEmpty else { return nil }
 
         // 用 swift-markdown AST 规范化
+        return try normalizeMarkdown(trimmed, debug: debug, debugLog: &debugLog)
+    }
+
+    /// 通过 llms.txt 标准获取 CSR 页面内容
+    /// 站点在 <link rel="llms" href="./llms.txt"> 中暴露AI友好的内容索引
+    private func fetchLLMSTXTContent(
+        from doc: HTMLDocument,
+        pageURL: URL,
+        debug: Bool,
+        debugLog: inout String
+    ) async throws -> String? {
+        // 从页面提取 llms.txt 相对链接
+        guard let llmsHref = (try? doc.select("link[rel='llms']").first()?.attr("href")),
+              !llmsHref.isEmpty else { return nil }
+
+        // 解析为绝对URL
+        let llmsURL: URL
+        if let resolved = URL(string: llmsHref, relativeTo: pageURL)?.absoluteURL {
+            llmsURL = resolved
+        } else {
+            return nil
+        }
+
+        // 如果llms.txt是相对路径(./llms.txt)，SPA路由可能拦截返回HTML壳
+        // 优先尝试根目录的llms.txt
+        var llmsContent: String?
+        let rootLLMS = URL(string: "\(pageURL.scheme ?? "https")://\(pageURL.host ?? "")/llms.txt")!
+        let candidates: [URL] = [rootLLMS, llmsURL]
+        for candidateURL in candidates {
+            guard let content = try? await HTMLDownloader.downloadAsyncContent(url: candidateURL) else { continue }
+            let trimmed = content.trimmingCharacters(in: .whitespacesAndNewlines)
+            // 跳过SPA路由返回的HTML壳（以 <!doctype 或 <html 开头）
+            if trimmed.lowercased().hasPrefix("<!doctype") || trimmed.lowercased().hasPrefix("<html") { continue }
+            guard !trimmed.isEmpty else { continue }
+            llmsContent = content
+            if debug { debugLog += "   🔗 获取 llms.txt: \(candidateURL.absoluteString)\n" }
+            break
+        }
+        guard let llmsText = llmsContent else { return nil }
+
+        // llms.txt格式：每行是 [Title](url) 的Markdown链接
+        // 找到与当前页面path最匹配的.md链接
+        let pageSlug = pageURL.lastPathComponent
+        var bestMatch: String?
+        for line in llmsText.components(separatedBy: .newlines) {
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            // 匹配 [*](*md) 形式
+            guard let rx = try? NSRegularExpression(pattern: #"\[.*?\]\((.*?\.md)\)"#) else { continue }
+            let range = NSRange(trimmed.startIndex..., in: trimmed)
+            guard let match = rx.firstMatch(in: trimmed, range: range),
+                  match.numberOfRanges >= 2,
+                  let urlRange = Range(match.range(at: 1), in: trimmed) else { continue }
+            let mdURL = String(trimmed[urlRange])
+            // 优先匹配包含页面slug的链接
+            if mdURL.lowercased().contains(pageSlug.lowercased()) {
+                bestMatch = mdURL
+                break
+            }
+            if bestMatch == nil {
+                bestMatch = mdURL
+            }
+        }
+
+        guard let foundMD = bestMatch else { return nil }
+        guard let mdURL = URL(string: foundMD) ?? URL(string: foundMD, relativeTo: pageURL) else { return nil }
+        let absoluteMDURL = mdURL.scheme?.isEmpty ?? true ? mdURL.absoluteURL : mdURL
+
+        if debug { debugLog += "   📄 通过 llms.txt 获取: \(absoluteMDURL.absoluteString)\n" }
+
+        let content = try await HTMLDownloader.downloadAsyncContent(url: absoluteMDURL)
+        let cleaned = stripHTMLComments(content)
+        let trimmed = cleaned.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+
         return try normalizeMarkdown(trimmed, debug: debug, debugLog: &debugLog)
     }
 
@@ -449,15 +558,22 @@ public struct Web2Markdown {
 
     // MARK: - 文档构建
 
-    /// 构建最终Markdown文档，包含元数据头部和主体内容
+    /// 构建最终Markdown文档，包含SEO友好的元数据头部和主体内容
     private func buildDocument(
         title: String,
         sourceURL: URL,
+        description: String?,
         markdown: String,
         asyncResources: [AsyncResource]
     ) -> String {
         var doc = ""
+        // 一级标题含关键词——搜索引擎权重最高
         doc += "# \(title)\n\n"
+        // SEO 描述——搜索引擎作为摘要展示
+        if let desc = description, !desc.isEmpty {
+            doc += "\(desc)\n\n"
+        }
+        // 来源URL元数据
         doc += "> 原文地址: \(sourceURL.absoluteString)\n"
         if !asyncResources.isEmpty {
             let textCount = asyncResources.filter { $0.kind == .possibleText || $0.kind == .unknown }.count

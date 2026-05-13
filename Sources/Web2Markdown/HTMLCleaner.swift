@@ -10,7 +10,7 @@ enum HTMLCleaner {
     /// 需要完整移除的标签（包括标签本身和内容）
     private static let removeTags: Set<String> = [
         "script", "style", "noscript", "iframe", "object", "embed", "applet",
-        "canvas", "svg", "video", "audio", "source", "template",
+        "canvas", "video", "audio", "source", "template",
     ]
 
     /// 广告相关CSS选择器模式——通过类名或ID匹配广告元素
@@ -56,6 +56,30 @@ enum HTMLCleaner {
         // 第三步：移除结构元素（header/footer/nav等导航区域）
         for selector in structuralSelectors {
             try doc.select(selector).remove()
+        }
+
+        // 第三步半：剥离代码高亮的行号栏（Rouge/Highlight.js 等语法高亮器的行号标记）
+        // 这些元素（.rouge-gutter, .lineno, .gutter）包含的数字行号不应混入最终Markdown代码块
+        let codeGutterSelectors = [".rouge-gutter", ".lineno", ".gutter", ".line-numbers"]
+        for selector in codeGutterSelectors {
+            try doc.select(selector).remove()
+        }
+
+        // 将 Rouge 语法高亮的 <div class="highlighter-rouge"><div class="highlight"><code><table>...
+        // 这样的深层嵌套展开为简单的 <pre> 块，让HTMLParser直接识别为代码块
+        // 结构：.highlighter-rouge > .highlight > code > table.rouge-table > tbody > tr > td.rouge-code > pre
+        let rougeDivs = try doc.select(".highlighter-rouge")
+        for rougeDiv in rougeDivs {
+            guard let codePre = try rougeDiv.select(".rouge-code pre").first() else { continue }
+            // 提取代码文本（去掉<span>语法高亮标签但保留结构）
+            let codeText = codePre.textNodes()
+                .map { $0.text() }
+                .joined()
+            let cleanCode = codePre.ownText().isEmpty ? (try codePre.text()) : codeText
+            // 创建简单 <pre> 替换整个 Rouge 块
+            let raw = "<pre>\(SwiftSoup.Entities.escape(cleanCode))</pre>"
+            let newPre = try SwiftSoup.parseBodyFragment(raw).select("pre").first()!
+            try rougeDiv.replaceWith(newPre)
         }
 
         // 第四步：移除空元素——没有文本内容的div/span/p等
