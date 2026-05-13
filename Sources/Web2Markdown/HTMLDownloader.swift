@@ -10,11 +10,11 @@ enum HTMLDownloader {
 
     // MARK: 共享URLSession——复用连接以提高性能
 
-    /// 共享的URLSession实例，设置10秒超时
+    /// 共享的URLSession实例，设置30秒请求超时，120秒资源超时
     private static let session: URLSession = {
         let config = URLSessionConfiguration.default
-        config.timeoutIntervalForRequest = 10
-        config.timeoutIntervalForResource = 30
+        config.timeoutIntervalForRequest = 30
+        config.timeoutIntervalForResource = 120
         return URLSession(configuration: config)
     }()
 
@@ -24,10 +24,10 @@ enum HTMLDownloader {
     /// - Parameter url: 页面URL
     /// - Returns: 元组。(HTML字符串, 最终URL（可能重定向后）, Content-Type)
     static func download(url: URL) async throws -> (html: String, finalURL: URL, contentType: String?) {
-        // 发起GET请求
         var request = URLRequest(url: url)
         request.httpMethod = "GET"
-        // 设置Accept头，优先接受HTML
+        // GitHub 等站点需要 User-Agent，否则可能被拒绝连接
+        request.setValue("Web2Markdown/1.0", forHTTPHeaderField: "User-Agent")
         request.setValue("text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8", forHTTPHeaderField: "Accept")
 
         // 使用async/await方式获取响应数据
@@ -78,7 +78,7 @@ enum HTMLDownloader {
     static func downloadAsyncContent(url: URL) async throws -> String {
         var request = URLRequest(url: url)
         request.httpMethod = "GET"
-        // 扩大接受范围以支持JSON等数据格式
+        request.setValue("Web2Markdown/1.0", forHTTPHeaderField: "User-Agent")
         request.setValue("text/*,application/json,application/xml,*/*", forHTTPHeaderField: "Accept")
 
         let (data, response) = try await session.data(for: request)

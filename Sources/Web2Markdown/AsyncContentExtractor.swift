@@ -256,6 +256,8 @@ enum AsyncContentExtractor {
         let urlHost = url.host ?? ""
         if urlHost == pageHost {
             let path = url.path.lowercased()
+            // GitHub/Cloudflare CDN/worker 内部脚本——非异步数据内容
+            if path.contains("assets-cdn") || path.contains("/worker/") || path.contains("/cdn-cgi/") { return false }
             // 必须有文件扩展名或类似数据端点的路径模式
             let dataExtensions = [".html", ".json", ".xml", ".md", ".txt", ".csv", ".yaml", ".yml", ".rss", ".atom"]
             for ext in dataExtensions {
@@ -311,7 +313,7 @@ enum AsyncContentExtractor {
         return Array(urls)
     }
 
-    /// 从turbo-frame及README链接等HTML元素中提取异步加载的URL
+    /// 从turbo-frame等HTML元素中提取异步加载的URL
     static func extractURLsFromAsyncElements(from doc: Document) throws -> [String] {
         var urls: Set<String> = []
         // turbo-frame 的 src 属性指向异步加载的HTML片段
@@ -320,13 +322,14 @@ enum AsyncContentExtractor {
             let src = try frame.attr("src")
             if !src.isEmpty { urls.insert(src) }
         }
-        // 提取指向 README.md / README.markdown 等的链接
-        let readmeLinks = try doc.select("a[href]")
-        for link in readmeLinks {
-            let href = try link.attr("href")
-            let lowerHref = href.lowercased()
-            if lowerHref.contains("readme") || lowerHref.hasSuffix(".md") || lowerHref.hasSuffix(".markdown") {
-                urls.insert(href)
+        // 提取HTML元素中 data-url/data-src 等属性指向的异步内容URL
+        let dataElements = try doc.select("[data-url], [data-src], [data-href]")
+        for element in dataElements {
+            for attr in ["data-url", "data-src", "data-href"] {
+                let value = try element.attr(attr)
+                if !value.isEmpty && (value.hasPrefix("http") || value.hasPrefix("/")) {
+                    urls.insert(value)
+                }
             }
         }
         return Array(urls)
@@ -338,14 +341,16 @@ enum AsyncContentExtractor {
         if lower.hasSuffix(".css") { return true }
         if lower.contains("header-footer") { return true }
         if lower.contains("/pricing/") || lower.contains("calculator.html") { return true }
+        // GitHub/Cloudflare 等 CDN/worker 内部脚本
+        if lower.contains("assets-cdn") || lower.contains("/worker/") || lower.contains("/cdn-cgi/") { return true }
         return false
     }
 
     // MARK: - 下载外部JS脚本并提取URL
 
-    /// 下载外部JS脚本文件，用正则提取其中的URL字面量
+    /// 下载外部JS脚本文件，用JXKit执行以触发fetch/XHR钩子
     static func extractURLsFromExternalScript(scriptURL: URL, pageURL: URL) async -> [AsyncResource] {
-        var resources: [AsyncResource] = []
+        // 外部JS通过JXKit.eval执行，钩子会自动收集fetch/XHR URL（收集逻辑在extractAsyncResources中统一处理）
 
         do {
             let resolvedURL: URL
@@ -361,18 +366,8 @@ enum AsyncContentExtractor {
 
             let jsCode = try await HTMLDownloader.downloadAsyncContent(url: resolvedURL)
 
-            // 用正则从JS中提取URL
-            let urls = extractURLsFromInlineJS(jsCode)
-            for urlStr in urls {
-                // 只保留看起来像异步数据端点的URL（非库文档/官网URL）
-                if isValidAsyncContentURL(urlStr) {
-                    if let url = resolveToAbsoluteURL(urlStr, pageURL: pageURL) {
-                        let kind: AsyncResource.ResourceKind = URLFilter.isTextURL(url) ? .possibleText : .media
-                        resources.append(AsyncResource(url: url, source: "external_js_regex", kind: kind))
-                    }
-                }
-            }
-
+            // 用JXKit执行外部JS——钩子拦截真正的fetch/XHR调用收集URL
+            // 不进行正则扫描：外部JS中的URL字面量多数是库配置/依赖声明而非异步请求
             do {
                 _ = try jxContext.eval(jsCode)
             } catch {
@@ -380,7 +375,7 @@ enum AsyncContentExtractor {
         } catch {
         }
 
-        return resources
+        return []
     }
 
     /// 判断URL是否可能是异步数据端点（排除库文档、官网、CDN等非数据URL）
@@ -391,6 +386,8 @@ enum AsyncContentExtractor {
         let lower = urlStr.lowercased()
         if lower.contains("header-footer") { return false }
         if lower.contains("/pricing/") || lower.contains("calculator.html") { return false }
+        // GitHub/Cloudflare 等 CDN/worker 内部脚本
+        if lower.contains("assets-cdn") || lower.contains("/worker/") || lower.contains("/cdn-cgi/") { return false }
         // 相对路径是强烈信号
         if urlStr.hasPrefix("/") { return true }
         guard urlStr.hasPrefix("http") else { return false }
@@ -426,24 +423,13 @@ enum AsyncContentExtractor {
         _ = try jxContext.eval(polyfillJS)
         _ = try jxContext.eval(injectHookJS)
 
-        // 提取所有内联script内容并逐条执行
+        // 提取所有内联script内容，用JXKit执行（钩子捕获真正的fetch/XHR调用）
         let scripts = try doc.select("script:not([src])")
         for script in scripts {
             let jsCode = try script.html()
             guard !jsCode.isEmpty else { continue }
-            // 使用正则从JS代码中提取硬编码的URL
-            let inlineURLs = extractURLsFromInlineJS(jsCode)
-            for urlStr in inlineURLs {
-                // 内联JS中提取的URL，只保留看起来像数据端点的（排除JSON-LD等元数据引用）
-                if isValidInlineExtractedURL(urlStr, pageURL: pageURL) {
-                    if let url = resolveToAbsoluteURL(urlStr, pageURL: pageURL) {
-                        if !resources.contains(where: { $0.url.absoluteString == url.absoluteString }) {
-                            resources.append(AsyncResource(url: url, source: "inline_js_regex", kind: .unknown))
-                        }
-                    }
-                }
-            }
-            // 在JXKit中执行脚本
+            // 在JXKit中执行脚本——钩子拦截真正的fetch/XHR调用收集URL
+            // 不进行正则扫描：内联JS中的URL字面量多数是页面状态数据而非异步请求
             do {
                 _ = try jxContext.eval(jsCode)
             } catch {
