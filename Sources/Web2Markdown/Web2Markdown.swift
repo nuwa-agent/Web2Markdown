@@ -226,6 +226,17 @@ public struct Web2Markdown {
                 continue
             }
 
+            // 跳过明显的非内容URL（CSS、header-footer、pricing/calculator等页面模块）
+            let lowerPath = resource.url.absoluteString.lowercased()
+            if lowerPath.hasSuffix(".css") || lowerPath.contains("header-footer")
+               || lowerPath.contains("/pricing/") || lowerPath.contains("calculator.html") {
+                skipCount += 1
+                if debug {
+                    debugLog += "   ⏭️  跳过非内容URL: \(resource.url.absoluteString)\n"
+                }
+                continue
+            }
+
             do {
                 let content = try await HTMLDownloader.downloadAsyncContent(url: resource.url)
                 // 判断是否为Markdown文件（URL扩展名或内容特征）
@@ -268,7 +279,9 @@ public struct Web2Markdown {
                 }
             } catch {
                 errorCount += 1
-                warnings.append("异步资源下载失败 \(resource.url.absoluteString): \(error.localizedDescription)")
+                if debug {
+                    warnings.append("异步资源下载失败 \(resource.url.absoluteString): \(error.localizedDescription)")
+                }
             }
         }
 

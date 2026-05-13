@@ -228,8 +228,11 @@ enum AsyncContentExtractor {
 
         // 相对路径——强烈信号，保留（如 /api/data, /behrang/.../readme）
         if urlStr.hasPrefix("/") {
-            // 排除Cloudflare挑战脚本等基础设施路径
-            if urlStr.contains("/cdn-cgi/") || urlStr.contains("/challenge-platform/") { return false }
+            // 排除Cloudflare挑战脚本、CSS、header-footer等基础设施路径
+            let lowerPath = urlStr.lowercased()
+            if lowerPath.contains("/cdn-cgi/") || lowerPath.contains("/challenge-platform/") { return false }
+            if lowerPath.hasSuffix(".css") { return false }
+            if lowerPath.contains("header-footer") { return false }
             return true
         }
 
@@ -329,6 +332,15 @@ enum AsyncContentExtractor {
         return Array(urls)
     }
 
+    /// 判断URL是否为噪声URL（CSS、header-footer、pricing等非内容页面）
+    static func isNoiseAsyncURL(_ urlStr: String) -> Bool {
+        let lower = urlStr.lowercased()
+        if lower.hasSuffix(".css") { return true }
+        if lower.contains("header-footer") { return true }
+        if lower.contains("/pricing/") || lower.contains("calculator.html") { return true }
+        return false
+    }
+
     // MARK: - 下载外部JS脚本并提取URL
 
     /// 下载外部JS脚本文件，用正则提取其中的URL字面量
@@ -373,6 +385,12 @@ enum AsyncContentExtractor {
 
     /// 判断URL是否可能是异步数据端点（排除库文档、官网、CDN等非数据URL）
     private static func isValidAsyncContentURL(_ urlStr: String) -> Bool {
+        // CSS文件不是异步数据内容
+        if urlStr.lowercased().hasSuffix(".css") { return false }
+        // header-footer等页面模块不是异步数据内容
+        let lower = urlStr.lowercased()
+        if lower.contains("header-footer") { return false }
+        if lower.contains("/pricing/") || lower.contains("calculator.html") { return false }
         // 相对路径是强烈信号
         if urlStr.hasPrefix("/") { return true }
         guard urlStr.hasPrefix("http") else { return false }
@@ -436,6 +454,7 @@ enum AsyncContentExtractor {
         // 提取HTML data-* 属性中的URL
         let attrURLs = try extractURLsFromDataAttributes(from: doc)
         for urlStr in attrURLs {
+            guard !isNoiseAsyncURL(urlStr) else { continue }
             if let url = resolveToAbsoluteURL(urlStr, pageURL: pageURL) {
                 if !resources.contains(where: { $0.url.absoluteString == url.absoluteString }) {
                     let kind: AsyncResource.ResourceKind = URLFilter.isTextURL(url) ? .possibleText : .media
@@ -447,6 +466,7 @@ enum AsyncContentExtractor {
         // 提取turbo-frame及README链接中的URL
         let asyncURLs = try extractURLsFromAsyncElements(from: doc)
         for urlStr in asyncURLs {
+            guard !isNoiseAsyncURL(urlStr) else { continue }
             if let url = resolveToAbsoluteURL(urlStr, pageURL: pageURL) {
                 if !resources.contains(where: { $0.url.absoluteString == url.absoluteString }) {
                     let kind: AsyncResource.ResourceKind = URLFilter.isTextURL(url) ? .possibleText : .media
@@ -465,6 +485,7 @@ enum AsyncContentExtractor {
         if let data = collectedJSON.data(using: .utf8),
            let capturedURLs = try? JSONDecoder().decode([String].self, from: data) {
             for urlStr in capturedURLs {
+                guard !isNoiseAsyncURL(urlStr) else { continue }
                 if let url = resolveToAbsoluteURL(urlStr, pageURL: pageURL) {
                     if !resources.contains(where: { $0.url.absoluteString == url.absoluteString }) {
                         let kind: AsyncResource.ResourceKind = URLFilter.isTextURL(url) ? .possibleText : .media
@@ -525,6 +546,7 @@ enum AsyncContentExtractor {
         if let data = collectedJSON.data(using: .utf8),
            let capturedURLs = try? JSONDecoder().decode([String].self, from: data) {
             for urlStr in capturedURLs {
+                guard !isNoiseAsyncURL(urlStr) else { continue }
                 if let url = resolveToAbsoluteURL(urlStr, pageURL: pageURL) {
                     if !resources.contains(where: { $0.url.absoluteString == url.absoluteString }) {
                         let kind: AsyncResource.ResourceKind = URLFilter.isTextURL(url) ? .possibleText : .media
