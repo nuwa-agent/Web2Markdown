@@ -125,17 +125,30 @@ public struct Web2Markdown {
             debugLog += "   AST耗时: \(String(format: "%.2f", Date().timeIntervalSince(astStart)))s\n"
         }
 
-        // 第五步半：正文为空时回退到 alternate Markdown 链接
-        // Apple Developer等纯CSR页面在head中提供 <link rel=alternate type=text/markdown>
+        // 第五步半：正文为空时尝试多重回退
         let trimmedPrimary = normalizedMarkdown.trimmingCharacters(in: .whitespacesAndNewlines)
         let isContentEmpty = trimmedPrimary.isEmpty || trimmedPrimary == title || trimmedPrimary.count < 50
         var primaryMarkdown = normalizedMarkdown
         var remainingResources = asyncResources
-        if isContentEmpty && !asyncResources.isEmpty {
+
+        if isContentEmpty {
+            // 回退方案1：DocC数据JSON端点（docs.swift.org等基于DocC的站点）
+            if useDebug { debugLog += "⚠️  [5.5] 正文为空，尝试 DocC JSON 端点...\n" }
+            do {
+                if let fallback = try await fetchDocCJSONContent(from: cleanedDoc, pageURL: finalURL, debug: useDebug, debugLog: &debugLog) {
+                    primaryMarkdown = fallback
+                }
+            } catch {
+                if useDebug { debugLog += "   ⚠️  DocC JSON回退失败: \(error.localizedDescription)\n" }
+            }
+        }
+
+        if isContentEmpty && primaryMarkdown.trimmingCharacters(in: .whitespacesAndNewlines).count < 50 && !remainingResources.isEmpty {
+            // 回退方案2：alternate Markdown链接（developer.apple.com等）
             if useDebug { debugLog += "⚠️  [5.5] 正文为空，尝试回退到 alternate Markdown 链接...\n" }
             do {
                 let (fallbackMD, fallbackRemaining) = try await fetchAlternateMarkdown(
-                    resources: asyncResources,
+                    resources: remainingResources,
                     options: opts,
                     debug: useDebug,
                     debugLog: &debugLog
@@ -243,6 +256,46 @@ public struct Web2Markdown {
     }
 
     // MARK: - 异步内容下载与转换
+
+    /// 尝试从 DocC 数据 JSON 端点获取内容
+    /// DocC 生成的文档页面（如 docs.swift.org）是纯 CSR，
+    /// 但服务端同时提供 /data/documentation/.../page.json
+    private func fetchDocCJSONContent(
+        from doc: HTMLDocument,
+        pageURL: URL,
+        debug: Bool,
+        debugLog: inout String
+    ) async throws -> String? {
+        // DocC JSON端点模式：路径中的 /documentation/ 替换为 /data/documentation/，加 .json 后缀
+        let path = pageURL.path
+        guard path.contains("/documentation/") else { return nil }
+
+        // 将 /documentation/ 替换为 /data/documentation/
+        let dataPath: String
+        if let range = path.range(of: "/documentation/") {
+            dataPath = path[..<range.lowerBound] + "/data" + path[range.lowerBound...]
+        } else {
+            return nil
+        }
+
+        let baseURL = "\(pageURL.scheme ?? "https")://\(pageURL.host ?? "")"
+        // 去掉末尾斜杠后加 .json
+        let cleanPath = dataPath.hasSuffix("/") ? String(dataPath.dropLast()) : dataPath
+        let urlStr = "\(baseURL)\(cleanPath).json"
+
+        guard let jsonURL = URL(string: urlStr) else { return nil }
+        if debug { debugLog += "   🔗 尝试 DocC JSON: \(jsonURL.absoluteString)\n" }
+
+        let jsonContent = try await HTMLDownloader.downloadAsyncContent(url: jsonURL)
+
+        // 用 DocC JSON → Markdown 转换器
+        let md = try DocCJSONConverter.convert(jsonString: jsonContent)
+        let trimmed = md.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+
+        // 用 swift-markdown AST 规范化
+        return try normalizeMarkdown(trimmed, debug: debug, debugLog: &debugLog)
+    }
 
     /// 正文HTML为空时，尝试从asyncResources中查找alternate Markdown链接作为主内容
     /// - Returns: (Markdown正文, 剩余的异步资源列表)
