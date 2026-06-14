@@ -1,0 +1,13 @@
+# Swift on Ubuntu for testing URLSession
+FROM swift:6.1
+
+WORKDIR /app
+
+# Copy the Swift project
+COPY . .
+
+# Build the project
+RUN swift build -c release 2>&1 || swift build
+
+# Test command
+CMD ["bash", "-c", "swift run web2md 'https://swiftpackageindex.com/steipete/TauTUI' 2>&1 | head -20"]
